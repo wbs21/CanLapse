@@ -8,6 +8,9 @@ use windows_sys::Win32::Foundation::HWND;
 use crate::frame::Frame;
 use crate::win::{self, WindowInfo};
 
+const MIN_CANVAS_EDGE: i32 = 64;
+const MIN_CANVAS_AREA_RATIO: f64 = 0.03;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CanvasRect {
     pub x: i32,
@@ -302,9 +305,14 @@ fn detect_with_background(
     let y = top;
     let width = (right - x).max(1);
     let (y, height) = trim_unstable_rows(frame, x, y, width, (bottom - y + 1).max(1));
-    if width < frame.width / 2 || height < frame.height / 2 {
+    let frame_area = (frame.width as i64).saturating_mul(frame.height as i64);
+    let canvas_area = (width as i64).saturating_mul(height as i64);
+    if width < MIN_CANVAS_EDGE
+        || height < MIN_CANVAS_EDGE
+        || canvas_area as f64 / (frame_area.max(1) as f64) < MIN_CANVAS_AREA_RATIO
+    {
         return Err(format!(
-            "自动定位的画布区域过小（{width}x{height}）。请放大导航器后重试。"
+            "自动定位的画布区域过小或不可靠（{width}x{height}）。请调整导航器缩放后重试。"
         ));
     }
     Ok(CanvasRect {
@@ -432,6 +440,22 @@ mod tests {
         assert!((got.y - 24).abs() <= 1, "top={}", got.y);
         assert!((got.width - 598).abs() <= 2, "width={}", got.width);
         assert!((got.height - 780).abs() <= 2, "height={}", got.height);
+    }
+
+    #[test]
+    fn 最大导航器中的窄画布不被半宽条件误判() {
+        let page = CanvasRect {
+            x: 125,
+            y: 8,
+            width: 230,
+            height: 232,
+        };
+        let frame = synthetic_nav(480, 250, page, [28, 28, 28]);
+        let got = detect_canvas_rect(&frame).expect("230x232 画布应可作为有效区域");
+        assert!((got.x - 126).abs() <= 1, "left={}", got.x);
+        assert!((got.y - 8).abs() <= 1, "top={}", got.y);
+        assert!((got.width - 228).abs() <= 2, "width={}", got.width);
+        assert!((got.height - 232).abs() <= 2, "height={}", got.height);
     }
 
     #[test]
