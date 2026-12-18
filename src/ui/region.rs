@@ -44,6 +44,8 @@ const TEXT: [u8; 3] = [232, 232, 232];
 const MUTED: [u8; 3] = [160, 160, 160];
 const GREEN: [u8; 3] = [110, 220, 80];
 const WHITE: [u8; 3] = [245, 245, 245];
+/// 最小选区边长（目标像素）：小于此值录制端会退回整窗，必须在交互上禁止。
+const MIN_SELECTION: i32 = 16;
 
 static REG: Once = Once::new();
 
@@ -293,10 +295,12 @@ impl State {
     }
 
     fn set_sel(&mut self, mut r: CanvasRect) {
-        r.x = clamp(r.x, 0, self.target_w.saturating_sub(1));
-        r.y = clamp(r.y, 0, self.target_h.saturating_sub(1));
-        r.width = r.width.clamp(1, self.target_w - r.x);
-        r.height = r.height.clamp(1, self.target_h - r.y);
+        let min_w = MIN_SELECTION.min(self.target_w).max(1);
+        let min_h = MIN_SELECTION.min(self.target_h).max(1);
+        r.x = clamp(r.x, 0, (self.target_w - min_w).max(0));
+        r.y = clamp(r.y, 0, (self.target_h - min_h).max(0));
+        r.width = r.width.clamp(min_w, self.target_w - r.x);
+        r.height = r.height.clamp(min_h, self.target_h - r.y);
         self.sel = r;
     }
 
@@ -313,21 +317,23 @@ impl State {
             }
             Drag::Resize { flags } => {
                 let mut r = self.sel;
+                let min_w = MIN_SELECTION.min(self.target_w).max(1);
+                let min_h = MIN_SELECTION.min(self.target_h).max(1);
                 if flags & EDGE_L != 0 {
                     let right = r.x + r.width;
-                    r.x = clamp(fx, 0, right - 1);
+                    r.x = clamp(fx, 0, (right - min_w).max(0));
                     r.width = right - r.x;
                 }
                 if flags & EDGE_R != 0 {
-                    r.width = clamp(fx - r.x, 1, self.target_w - r.x);
+                    r.width = clamp(fx - r.x, min_w, self.target_w - r.x);
                 }
                 if flags & EDGE_T != 0 {
                     let bottom = r.y + r.height;
-                    r.y = clamp(fy, 0, bottom - 1);
+                    r.y = clamp(fy, 0, (bottom - min_h).max(0));
                     r.height = bottom - r.y;
                 }
                 if flags & EDGE_B != 0 {
-                    r.height = clamp(fy - r.y, 1, self.target_h - r.y);
+                    r.height = clamp(fy - r.y, min_h, self.target_h - r.y);
                 }
                 self.set_sel(r);
             }

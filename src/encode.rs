@@ -1207,6 +1207,12 @@ pub fn remux_stream(
                 .map_err(|e| format!("创建输出目录 {} 失败: {e}", parent.display()))?;
         }
     }
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("创建输出目录 {} 失败: {e}", parent.display()))?;
+        }
+    }
     let output_dir = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

@@ -69,8 +69,8 @@ CLI equivalent:
 canlapse-cli record --hwnd 0x1234 --full-view
 ```
 
-`cache\` (session frames) and `output\` (videos) are created automatically next to the executable, so a
-USB-stick copy stays self-contained.
+`cache\` (streaming session data) and `output\` (videos) are created automatically next to the executable, so a
+USB-stick copy stays self-contained. If the exe folder is not writable, they fall back to `%LOCALAPPDATA%\CanLapse\`.
 
 ---
 
@@ -165,7 +165,7 @@ pwsh -File tools\build.ps1 -Profile release
 # optional Authenticode signing (Windows SDK signtool + certificate thumbprint)
 pwsh -File tools\build.ps1 -Profile release -SignThumbprint <certificate-thumbprint>
 
-# assemble dist\CanLapse-v<version>-win64.zip (exe + 使用说明.txt only)
+# assemble dist\CanLapse-v<version>-win64.zip (exe + usage guide + bundled help docs + licenses)
 pwsh -File tools\package.ps1 -Version 2.0.3
 
 # tests
