@@ -826,14 +826,15 @@ fn run(cfg: &RecorderConfig, shared: &Arc<Shared>) -> Result<(), String> {
             last_disk_check = Instant::now();
         }
 
-        if shared.paused.load(Ordering::SeqCst) || {
-            // 用户规则：别的软件在前台 => 说明绘画软件此刻挂起、没有新笔触，不必抓帧。
-            // 我们自己的进程不算（悬浮条是 WS_EX_NOACTIVATE，本来也不会成为前台）。
+        // 用户规则：别的软件在前台 => 说明绘画软件此刻挂起、没有新笔触，不必抓帧。
+        // 我们自己的进程不算（悬浮条是 WS_EX_NOACTIVATE，本来也不会成为前台）。
+        // 每轮都刷新状态，即使当前是手动暂停，也要避免 fg_paused 残留成旧值。
+        let fg_other = {
             let fg = win::foreground_pid();
-            let other = cfg.fg_pause && fg != 0 && fg != target_pid && fg != std::process::id();
-            shared.fg_paused.store(other, Ordering::SeqCst);
-            other
-        } {
+            cfg.fg_pause && fg != 0 && fg != target_pid && fg != std::process::id()
+        };
+        shared.fg_paused.store(fg_other, Ordering::SeqCst);
+        if shared.paused.load(Ordering::SeqCst) || fg_other {
             if paused_at.is_none() {
                 paused_at = Some(Instant::now());
                 shared.phase.store(Phase::Paused.code(), Ordering::SeqCst);
@@ -1107,15 +1108,15 @@ fn run_canvas_capture(
             last_disk_check = Instant::now();
         }
 
-        if shared.paused.load(Ordering::SeqCst) || {
+        let fg_other = {
             let foreground = win::foreground_pid();
-            let other = cfg.fg_pause
+            cfg.fg_pause
                 && foreground != 0
                 && foreground != target_pid
-                && foreground != std::process::id();
-            shared.fg_paused.store(other, Ordering::SeqCst);
-            other
-        } {
+                && foreground != std::process::id()
+        };
+        shared.fg_paused.store(fg_other, Ordering::SeqCst);
+        if shared.paused.load(Ordering::SeqCst) || fg_other {
             if paused_at.is_none() {
                 paused_at = Some(Instant::now());
                 shared.phase.store(Phase::Paused.code(), Ordering::SeqCst);

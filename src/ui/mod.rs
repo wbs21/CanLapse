@@ -1692,11 +1692,13 @@ impl App {
 
     unsafe fn on_timer(&mut self) {
         if self.closing {
-            let recording_done = self
-                .shared
-                .as_ref()
-                .map(|s| matches!(s.phase(), Phase::Finished | Phase::Failed | Phase::Idle))
-                .unwrap_or(true);
+            let recording_done = match self.shared.as_ref().map(|s| s.phase()) {
+                None => true,
+                Some(Phase::Finished | Phase::Failed) => true,
+                // Idle 且仍有 worker：录制线程正在初始化还没进入 Recording，不能提前销毁。
+                Some(Phase::Idle) => self.worker.is_none(),
+                Some(Phase::Recording | Phase::Paused) => false,
+            };
             let encoding_done = self
                 .enc
                 .as_ref()

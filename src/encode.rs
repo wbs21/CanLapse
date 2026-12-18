@@ -261,7 +261,8 @@ impl JournalHeader {
         Ok(Self {
             codec_type: get_i32(par, CP_CODEC_TYPE),
             codec_id: get_i32(par, CP_CODEC_ID),
-            codec_tag: get_i32(par, CP_CODEC_TAG).max(0) as u32,
+            // codec_tag 本身是 u32 FourCC；保留高位，不要用 max(0) 截断成 0。
+            codec_tag: get_i32(par, CP_CODEC_TAG) as u32,
             format: get_i32(par, CP_FORMAT),
             bit_rate: get_i64(par, CP_BIT_RATE),
             profile: get_i32(par, CP_PROFILE),
@@ -517,6 +518,15 @@ impl JournalReader {
         }
         if size == 0 {
             return Err("编码包为空".into());
+        }
+        // 截断的尾包在分配前就按文件长度拒绝，避免损坏索引声明 64MB 数据时白分配。
+        let position = self
+            .reader
+            .stream_position()
+            .map_err(|e| format!("读取流式索引位置失败: {e}"))?;
+        if position.saturating_add(size as u64) > self.file_len {
+            crate::logline!("[encode] 流式索引尾部编码包不完整，忽略");
+            return Ok(None);
         }
         let mut data = vec![0u8; size as usize];
         if !read_record_exact(&mut self.reader, &mut data, "编码包数据")? {

@@ -36,6 +36,27 @@ const FIELD_CLASS: &str = "CanLapseDropdown";
 const POPUP_CLASS: &str = "CanLapseDropdownPopup";
 const ROW_H: i32 = 26;
 const PAD: i32 = 8;
+const INSET: i32 = 4;
+
+fn px(value: i32) -> i32 {
+    super::scale::px(value)
+}
+
+fn row_h() -> i32 {
+    px(ROW_H).max(1)
+}
+
+fn popup_inset() -> i32 {
+    px(INSET)
+}
+
+/// 弹层内 y 坐标对应的行号；范围检查由调用方按 items.len() 完成。
+fn popup_row(y: i32) -> usize {
+    if y < popup_inset() {
+        return usize::MAX;
+    }
+    ((y - popup_inset()) / row_h()) as usize
+}
 
 struct FieldData {
     items: Vec<String>,
@@ -177,7 +198,8 @@ unsafe fn paint_field(hwnd: HWND) {
     } else {
         theme::PANEL
     };
-    theme::fill_round(dc, rc, bg, 10);
+    let radius = px(10);
+    theme::fill_round(dc, rc, bg, radius);
     let pen = CreatePen(PS_SOLID, 1, theme::BORDER);
     let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
     let op = SelectObject(dc, pen);
@@ -187,8 +209,8 @@ unsafe fn paint_field(hwnd: HWND) {
         rc.top,
         rc.right - 1,
         rc.bottom - 1,
-        10,
-        10,
+        radius,
+        radius,
     );
     SelectObject(dc, op);
     SelectObject(dc, ob);
@@ -197,27 +219,32 @@ unsafe fn paint_field(hwnd: HWND) {
     let old = SelectObject(dc, theme::font());
     SetBkMode(dc, 1);
     let text_rc = RECT {
-        left: PAD,
+        left: px(PAD),
         top: 0,
-        right: w - 24,
+        right: w - px(24),
         bottom: h,
     };
     theme::text(dc, &text, text_rc, theme::TEXT, 0x0000_0004);
 
-    // 右侧小箭头
-    let cx = w - 14;
+    // 右侧小箭头（随 DPI 缩放）
+    let cx = w - px(14);
     let cy = h / 2;
     let pen2 = CreatePen(PS_SOLID, 1, theme::MUTED);
     let op2 = SelectObject(dc, pen2);
+    let arrow_dx = px(4).max(2);
+    let arrow_dy = px(2).max(1);
     let pts = [
         POINT {
-            x: cx - 4,
-            y: cy - 2,
+            x: cx - arrow_dx,
+            y: cy - arrow_dy,
         },
-        POINT { x: cx, y: cy + 2 },
         POINT {
-            x: cx + 4,
-            y: cy - 2,
+            x: cx,
+            y: cy + arrow_dy,
+        },
+        POINT {
+            x: cx + arrow_dx,
+            y: cy - arrow_dy,
         },
     ];
     Polyline(dc, pts.as_ptr(), 3);
@@ -287,13 +314,14 @@ unsafe fn open_popup(field: HWND) {
     let mut wr: RECT = std::mem::zeroed();
     GetWindowRect(field, &mut wr);
     let w = wr.right - wr.left;
-    let h = items.len() as i32 * ROW_H + 8;
+    let h = items.len() as i32 * row_h() + popup_inset() * 2;
     // 下拉框靠近屏幕底部时向上翻转，避免列表伸出工作区导致下方选项点不到。
     let work = win::monitor_work_area(field);
+    let gap = px(2);
     let mut x = wr.left;
-    let mut y = wr.bottom + 2;
-    if y + h > work.bottom && wr.top - h - 2 >= work.top {
-        y = wr.top - h - 2;
+    let mut y = wr.bottom + gap;
+    if y + h > work.bottom && wr.top - h - gap >= work.top {
+        y = wr.top - h - gap;
     }
     x = x.clamp(work.left, (work.right - w).max(work.left));
     y = y.clamp(work.top, (work.bottom - h).max(work.top));
@@ -347,8 +375,11 @@ unsafe fn paint_popup(hwnd: HWND) {
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut rc);
     let w = rc.right;
+    let inset = popup_inset();
+    let rh = row_h();
 
-    theme::fill_round(dc, rc, theme::BG, 10);
+    let radius = px(10);
+    theme::fill_round(dc, rc, theme::BG, radius);
     let pen = CreatePen(PS_SOLID, 1, theme::BORDER);
     let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
     let op = SelectObject(dc, pen);
@@ -358,8 +389,8 @@ unsafe fn paint_popup(hwnd: HWND) {
         rc.top,
         rc.right - 1,
         rc.bottom - 1,
-        10,
-        10,
+        radius,
+        radius,
     );
     SelectObject(dc, op);
     SelectObject(dc, ob);
@@ -369,15 +400,15 @@ unsafe fn paint_popup(hwnd: HWND) {
     SetBkMode(dc, 1);
     let d = &*data;
     for (i, item) in d.items.iter().enumerate() {
-        let top = 4 + i as i32 * ROW_H;
+        let top = inset + i as i32 * rh;
         let row = RECT {
-            left: 4,
+            left: inset,
             top,
-            right: w - 4,
-            bottom: top + ROW_H,
+            right: w - inset,
+            bottom: top + rh,
         };
         if d.hover_row == i as isize {
-            theme::fill_round(dc, row, theme::HOVER, 8);
+            theme::fill_round(dc, row, theme::HOVER, px(8));
         }
         let color = if d.sel == i {
             theme::ACCENT
@@ -385,10 +416,10 @@ unsafe fn paint_popup(hwnd: HWND) {
             theme::TEXT
         };
         let tr = RECT {
-            left: 12,
+            left: px(12),
             top,
-            right: w - 8,
-            bottom: top + ROW_H,
+            right: w - px(8),
+            bottom: top + rh,
         };
         theme::text(dc, item, tr, color, 0x0000_0004);
     }
@@ -413,7 +444,7 @@ unsafe extern "system" fn popup_proc(
             WM_ERASEBKGND => 1,
             WM_MOUSEMOVE => {
                 if let Some(data) = popup_data(hwnd) {
-                    let row = ((y - 4) / ROW_H) as isize;
+                    let row = popup_row(y) as isize;
                     let d = &mut *data;
                     if row != d.hover_row {
                         d.hover_row = row;
@@ -434,9 +465,9 @@ unsafe extern "system" fn popup_proc(
                 let mut field: HWND = std::ptr::null_mut();
                 if let Some(data) = popup_data(hwnd) {
                     let d = &*data;
-                    let row = (y - 4) / ROW_H;
-                    if row >= 0 && (row as usize) < d.items.len() {
-                        sel = Some(row as usize);
+                    let row = popup_row(y);
+                    if row < d.items.len() {
+                        sel = Some(row);
                     }
                     field = d.field;
                 }

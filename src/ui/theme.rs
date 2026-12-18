@@ -78,8 +78,8 @@ fn with_state<R>(f: impl FnOnce(&mut HashMap<isize, State>) -> R) -> R {
     f(map)
 }
 
-fn font_for(base_px: i32) -> HGDIOBJ {
-    let height = super::scale::px(base_px).max(1);
+fn font_height(height: i32) -> HGDIOBJ {
+    let height = height.max(1);
     let cache = FONTS.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut map) = cache.lock() {
         if let Some(v) = map.get(&height) {
@@ -111,6 +111,17 @@ fn font_for(base_px: i32) -> HGDIOBJ {
         return f as HGDIOBJ;
     }
     unsafe { GetStockObject(DEFAULT_GUI_FONT) as HGDIOBJ }
+}
+
+fn font_for(base_px: i32) -> HGDIOBJ {
+    font_height(super::scale::px(base_px).max(1))
+}
+
+/// 按指定显示器 DPI 取字体，供跨显示器窗口（如选区浮层）使用。
+pub fn font_at_dpi(base_px: i32, dpi: u32) -> HGDIOBJ {
+    let dpi = dpi.clamp(48, 480) as i64;
+    let height = ((base_px as i64 * dpi + 48) / 96) as i32;
+    font_height(height.max(1))
 }
 
 pub fn font() -> HGDIOBJ {
@@ -224,13 +235,14 @@ unsafe fn paint_control(hwnd: HWND, role: Role) {
     match role {
         Role::Progress => {
             // 轨道 + 进度（进度值由 PBM_SETPOS 设置，这里用 PBM_GETPOS 读）
+            let track_h = super::scale::px(6).max(2);
             let track = RECT {
                 left: 0,
-                top: (h - 6) / 2,
+                top: (h - track_h) / 2,
                 right: w,
-                bottom: (h + 6) / 2,
+                bottom: (h - track_h) / 2 + track_h,
             };
-            fill_round(dc, track, BORDER, 6);
+            fill_round(dc, track, BORDER, track_h);
             let pos = windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(
                 hwnd, 0x0408, // PBM_GETPOS
                 0, 0,
@@ -243,16 +255,18 @@ unsafe fn paint_control(hwnd: HWND, role: Role) {
                     right: ((w as f64) * pct) as i32,
                     bottom: track.bottom,
                 };
-                fill_round(dc, fill, ACCENT, 6);
+                fill_round(dc, fill, ACCENT, track_h);
             }
         }
         Role::Check => {
-            // 14x14 圆角勾选框 + 文字
+            // 圆角勾选框 + 文字（随 DPI 缩放，高 DPI 下不能与文字重叠）
+            let box_px = super::scale::px(15).max(9);
+            let box_left = super::scale::px(2);
             let cb = RECT {
-                left: 2,
-                top: (h - 15) / 2,
-                right: 17,
-                bottom: (h - 15) / 2 + 15,
+                left: box_left,
+                top: (h - box_px) / 2,
+                right: box_left + box_px,
+                bottom: (h - box_px) / 2 + box_px,
             };
             let checked = windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(
                 hwnd, 0x00F0, // BM_GETCHECK
@@ -265,31 +279,32 @@ unsafe fn paint_control(hwnd: HWND, role: Role) {
             } else {
                 PANEL
             };
-            fill_round(dc, cb, bgc, 4);
+            fill_round(dc, cb, bgc, super::scale::px(4).max(2));
             if checked {
                 // 画一个 2px 的勾
-                let pen = CreatePen(PS_SOLID, 2, 0x00FF_FFFF);
+                let pen = CreatePen(PS_SOLID, super::scale::px(2).max(1), 0x00FF_FFFF);
                 let op = SelectObject(dc, pen);
                 let pts = [
                     windows_sys::Win32::Foundation::POINT {
-                        x: cb.left + 3,
-                        y: cb.top + 7,
+                        x: cb.left + box_px * 3 / 15,
+                        y: cb.top + box_px * 7 / 15,
                     },
                     windows_sys::Win32::Foundation::POINT {
-                        x: cb.left + 6,
-                        y: cb.top + 10,
+                        x: cb.left + box_px * 6 / 15,
+                        y: cb.top + box_px * 10 / 15,
                     },
                     windows_sys::Win32::Foundation::POINT {
-                        x: cb.left + 11,
-                        y: cb.top + 4,
+                        x: cb.left + box_px * 11 / 15,
+                        y: cb.top + box_px * 4 / 15,
                     },
                 ];
                 windows_sys::Win32::Graphics::Gdi::Polyline(dc, pts.as_ptr(), pts.len() as i32);
                 SelectObject(dc, op);
                 DeleteObject(pen);
             }
+            let text_left = cb.right + super::scale::px(7);
             let text_rc = RECT {
-                left: 24,
+                left: text_left,
                 top: 0,
                 right: w,
                 bottom: h,
@@ -300,7 +315,7 @@ unsafe fn paint_control(hwnd: HWND, role: Role) {
                 text_rc,
                 if enabled { TEXT } else { DISABLED },
                 0x0000_0004, // DT_LEFT | DT_VCENTER
-                w - 28,
+                (w - text_left).max(1),
             );
         }
         Role::Accent | Role::Ghost | Role::Danger => {

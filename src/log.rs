@@ -72,7 +72,10 @@ fn candidates() -> Vec<PathBuf> {
 pub fn init() -> Option<PathBuf> {
     SINKS
         .get_or_init(|| {
-            if std::env::var("CANLAPSE_NOLOG").is_ok() {
+            if std::env::var("CANLAPSE_NOLOG")
+                .map(|v| !v.trim().is_empty() && v.trim() != "0")
+                .unwrap_or(false)
+            {
                 return Vec::new();
             }
             let cands = candidates();

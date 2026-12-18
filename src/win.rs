@@ -955,7 +955,11 @@ pub fn sanitize_name(name: &str) -> String {
         })
         .take(80)
         .collect();
-    let trimmed = cleaned.trim().trim_matches('.').to_string();
+    // Windows 会忽略文件名末尾的空格和点；一次剪掉两者，避免出现
+    // "name . " 修剪后仍以空格结尾或绕开设备名检查。
+    let trimmed = cleaned
+        .trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_string();
     if trimmed.is_empty() {
         return "未命名".to_string();
     }
@@ -1287,6 +1291,8 @@ mod tests {
         assert_eq!(sanitize_name("CON"), "_CON");
         assert_eq!(sanitize_name("com1.txt"), "_com1.txt");
         assert_eq!(sanitize_name("a\nb"), "a_b");
+        assert_eq!(sanitize_name("name .  "), "name");
+        assert_eq!(sanitize_name("CON . "), "_CON");
         assert!(sanitize_name(&"长".repeat(200)).chars().count() <= 80);
     }
 

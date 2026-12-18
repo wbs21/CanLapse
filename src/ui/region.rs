@@ -192,14 +192,25 @@ impl State {
     fn menu(&self) -> Menu {
         let pad = px(self.dpi, 8.0);
         let gap = px(self.dpi, 6.0);
-        let bw_auto = px(self.dpi, 88.0);
-        let bw_all = px(self.dpi, 84.0);
-        let bw_cancel = px(self.dpi, 72.0);
-        let bw_ok = px(self.dpi, 64.0);
-        let size_w = px(self.dpi, 92.0);
+        let mut bw_auto = px(self.dpi, 88.0);
+        let mut bw_all = px(self.dpi, 84.0);
+        let mut bw_cancel = px(self.dpi, 72.0);
+        let mut bw_ok = px(self.dpi, 64.0);
+        let mut size_w = px(self.dpi, 92.0);
+        // 窄窗口下按比例压缩按钮和尺寸文字，避免左侧按钮被挤出可视区域。
+        let max_content = (self.target_w - pad * 2 - gap * 4).max(1);
+        let desired = size_w + bw_auto + bw_all + bw_cancel + bw_ok;
+        if desired > max_content {
+            let ratio = max_content as f64 / desired as f64;
+            size_w = (size_w as f64 * ratio).floor() as i32;
+            bw_auto = ((bw_auto as f64 * ratio).floor() as i32).max(1);
+            bw_all = ((bw_all as f64 * ratio).floor() as i32).max(1);
+            bw_cancel = ((bw_cancel as f64 * ratio).floor() as i32).max(1);
+            bw_ok = ((bw_ok as f64 * ratio).floor() as i32).max(1);
+        }
         let needed =
             pad + size_w + gap + bw_auto + gap + bw_all + gap + bw_cancel + gap + bw_ok + pad;
-        let mw = needed.min(self.target_w);
+        let mw = needed.min(self.target_w).max(1);
         let mx = clamp(self.sel.x, 0, self.target_w - mw);
         let gap_y = px(self.dpi, 8.0);
         let below = self.sel.y + self.sel.height + gap_y;
@@ -478,7 +489,8 @@ impl State {
 
         // GDI 画文字到同一个 DIB
         let mem = self.mem_dc;
-        let old_font = SelectObject(mem, super::theme::font());
+        let font_dpi = (self.dpi * 96.0).round().max(48.0) as u32;
+        let old_font = SelectObject(mem, super::theme::font_at_dpi(11, font_dpi));
         SetBkMode(mem, 1); // TRANSPARENT
         let draw_text = |text: &str, rc: &RECT, color: [u8; 3], align: u32| {
             let t = win::wide(text);
@@ -701,7 +713,11 @@ pub fn choose_region(
     target: &WindowInfo,
     auto_frame: Option<&Frame>,
 ) -> Option<CanvasRect> {
-    let (tw, th) = target.client_size();
+    if !win::is_window_alive(target.hwnd) {
+        return None;
+    }
+    // 使用实时客户区尺寸：拾取到打开浮层之间目标窗口可能被移动/缩放/关闭。
+    let (tw, th) = win::client_size(target.hwnd);
     if tw < 2 || th < 2 {
         return None;
     }
