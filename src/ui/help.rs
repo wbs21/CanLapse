@@ -8,7 +8,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, InvalidateRect, HBRUSH, PAINTSTRUCT,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, GetWindowRect, LoadCursorW, RegisterClassW, SendMessageW,
@@ -258,7 +258,13 @@ pub fn show(owner: HWND) {
         }
         logline!("[help] 打开纯文本帮助弹窗 hwnd=0x{:X}", hwnd as isize);
         ShowWindow(hwnd, SW_SHOW);
+        // WM_CREATE/WM_SIZE 时窗口可能还没拿到最终客户区，显示后再按最终尺寸布局一次。
+        layout(hwnd, &*state_ptr);
         SetForegroundWindow(hwnd);
+        let edit = (*state_ptr).edit;
+        if !edit.is_null() {
+            SetFocus(edit);
+        }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
