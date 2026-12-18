@@ -192,7 +192,7 @@ pub fn describe(hwnd: HWND) -> WindowInfo {
 
 /// 只取几何/类名，不取标题和进程名。
 ///
-/// 用于 `list_child_windows` 的批量枚举：导航器探测只需要尺寸和类名，
+/// 用于 `list_child_windows` 的批量枚举：只需要尺寸和类名，
 /// 没必要为每个后代窗口发 WM_GETTEXT / OpenProcess（跨进程调用会阻塞）。
 fn describe_light(hwnd: HWND) -> WindowInfo {
     unsafe {
@@ -267,7 +267,7 @@ pub fn list_child_windows(root: HWND) -> Vec<WindowInfo> {
             &mut handles as *mut Vec<HWND> as LPARAM,
         );
     }
-    // 这里只做导航器候选筛选（尺寸/类名），不取标题/进程名：
+    // 这里只做子窗口候选筛选（尺寸/类名），不取标题/进程名：
     // 对每个后代窗口同步发 WM_GETTEXT 可能在 SAI2 忙时把 UI 线程挂死。
     let mut out: Vec<WindowInfo> = handles
         .into_iter()

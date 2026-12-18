@@ -40,32 +40,32 @@ Photoshop, CLIP STUDIO PAINT or Krita.
 3. Choose the source for your app:
    - SAI2, Photoshop, Krita, and most other apps: click **Select Canvas Window** and
      choose the original canvas window. Canvas pan, zoom, and rotation are recorded.
-   - SAI2 fixed full canvas: detach the navigator and click **Use SAI2 Navigator**.
    - CSP: use **Window → Canvas → New Window**, drag the new canvas tab out, then use
      **View → Fit Window Size** and click **Select Canvas Window** on that second view.
-4. For CSP, keep the second view fitted to the complete canvas at a fixed angle.
-5. Choose **Frame density** and **Change sensitivity**, then click **Start Recording**.
-6. Draw in the original view. Use the floating bar to **Pause**, **Mark** or **Stop**.
-7. The MP4 lands in `output\timelapse_YYYYMMDD-HHMMSS.mp4` next to the exe.
+4. After picking a window, adjust the recording region in the overlay (drag to move,
+   drag edges/corners to resize), then click **OK** or press Enter.
+5. For CSP, keep the second view fitted to the complete canvas at a fixed angle.
+6. Choose **Frame density** and **Change sensitivity**, then click **Start Recording**.
+7. Draw in the original view. Use the floating bar to **Pause**, **Mark** or **Stop**.
+8. The MP4 lands in `output\timelapse_YYYYMMDD-HHMMSS.mp4` next to the exe.
 
 > The first captured frame defines the video resolution. If you resize the canvas mid-session, frames are
 > scaled proportionally and letterboxed.
 
-### Canvas window, CSP second view, and SAI2 navigator
+### Canvas window, CSP second view, and recording region
 
 **Select Canvas Window** records the selected original canvas window for SAI2,
 Photoshop, Krita, and most other apps. Pan, zoom, and rotation are recorded as part
-of the artwork session.
+of the artwork session. After picking, adjust the region overlay so only the canvas
+is recorded; the selection is saved for that session.
 
 For CSP, a second fitted canvas view is recommended because it keeps the complete
 canvas visible while the original view is used for drawing; pan, zoom, and rotation
-can then be excluded from the timelapse. For SAI2, use **Use SAI2 Navigator** when a
-fixed full-canvas recording is required.
+can then be excluded from the timelapse.
 
-CLI equivalents:
+CLI equivalent:
 
 ```powershell
-canlapse-cli record --navigator
 canlapse-cli record --hwnd 0x1234 --full-view
 ```
 
@@ -79,7 +79,7 @@ USB-stick copy stays self-contained.
 | Item | Requirement |
 |---|---|
 | OS | Windows 10 / 11, 64-bit (x64). ARM64 works through emulation. |
-| Desktop composition | Recommended. Canvas-window capture uses DWM when available and falls back to direct capture; SAI2 navigator mode always uses direct capture. |
+| Desktop composition | Recommended. Canvas-window capture uses DWM when available and falls back to direct capture. |
 | Runtime | **None.** No DLLs, no .NET, no Visual C++ redistributable, no installer. |
 | Drawing apps | Any app with a floating canvas window: SAI2, Photoshop, CLIP STUDIO PAINT, Krita… |
 

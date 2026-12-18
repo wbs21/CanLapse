@@ -62,7 +62,6 @@ macro_rules! keys {
 keys! {
     // ---- 主窗口 ----
     Subtitle        => ("Canvas Timelapse Recorder", "画布缩时录屏"),
-    SaiNavigatorMode => ("🧭 Use SAI2 Navigator", "🧭 使用 SAI2 导航器"),
     CanvasWindowMode => ("🎯 Select Canvas Window", "🎯 选择画布窗口"),
     HowToLocate     => ("❓ How to Locate", "❓ 如何定位窗口"),
     FrameDensity    => ("Frame density", "帧密度"),
@@ -88,23 +87,11 @@ keys! {
     // 状态行
     StatusEmpty     => ("No canvas selected yet", "尚未选择画布窗口"),
     StatusOkPlain   => ("✅ Canvas selected ({})", "✅ 已选中画布窗口（{}）"),
-    StatusNavigator => ("✅ Navigator ready (canvas {})", "✅ 导航器模式已就绪（画布 {}）"),
     StatusCanvasWindow => ("✅ Canvas window ready ({})", "✅ 画布窗口已就绪（{}）"),
     GrabFailed      => ("Cannot capture this window: {}. Please pick again.", "无法抓取该窗口：{}　请重新拾取"),
     PickCanceled    => ("Picking canceled, please try again", "已取消拾取，请重新拾取"),
     PickInstr       => ("Click the canvas border; Esc to cancel", "请点击画布边框；Esc 取消"),
     PickHint        => ("Click the canvas border", "请点击画布边框"),
-    SaiNavigatorMissing => (
-        "1. Open Other → Preferences and enable “Hide canvas position indicator when the navigator is not being operated”.\n\n\
-         2. From the menu bar choose Window → Detach Interface Panel → Detach Navigator Panel.\n\n\
-         3. Drag the navigator panel edge to enlarge the window. Larger navigator windows produce sharper recordings.\n\n\
-         4. Move the navigator to a corner where it does not cover the canvas, then click “Use SAI2 Navigator” again.",
-        "1. 点击菜单“其他”→“首选项”，在“导航器”设置中勾选“未操作导航器时隐藏画布位置指示器”。\n\n\
-         2. 从菜单栏选择“窗口”→“分离界面面板”→点选“分离导航面板”。\n\n\
-         3. 拖拽导航器面板边缘，让导航器窗口变大一些；窗口越大，录制的视频越清晰。\n\n\
-         4. 将导航器窗口拖动到边角等不影响画布的位置，然后重新点击【使用 SAI2 导航器】。",
-    ),
-    NavigatorFailed => ("Cannot use navigator: {}", "无法使用导航器：{}"),
     CspCanvasTitle  => ("CLIP STUDIO PAINT canvas detected", "检测到 CSP 画布窗口"),
     CspCanvasHelp   => (
         "For complete-canvas capture, click Window → Canvas → New Window, then drag the new canvas tab out to create a floating second view.\n\n\
@@ -115,16 +102,6 @@ keys! {
          在原窗口作画，选择第二窗口采集。这样可以保证全画布采集，并排除画布移动、缩放和旋转等操作。\n\n\
          如果当前选择已经是匹配窗口大小的第二画布视图，可以直接继续；否则请选择“否”，然后重新选择第二窗口。",
     ),
-    Sai2CanvasTitle => ("SAI2 canvas detected", "检测到 SAI2 画布窗口"),
-    Sai2CanvasHelp  => (
-        "The selected original canvas will include canvas pan, zoom, and rotation.\n\n\
-         For fixed complete-canvas capture, choose No and use “Use SAI2 Navigator” instead.\n\n\
-         Continue with the selected original canvas window?",
-        "当前采集的是原始画布窗口，画布的移动、缩放和旋转会一并录制。\n\n\
-         SAI2 如果要采集固定方向的完整画布，请选择“否”，然后点击【使用 SAI2 导航器】。\n\n\
-         是否继续使用当前原始画布窗口？",
-    ),
-
     ConfirmTitle    => ("Please confirm", "请确认"),
     AlreadyRunning  => ("CanLapse is already running (it may be minimized to the taskbar).", "CanLapse 已经在运行（可能被最小化到任务栏）。"),
     CanvasFallback  => ("canvas", "画布"),
@@ -164,16 +141,14 @@ keys! {
          Canvas pan, zoom, and rotation are recorded as they happen.\n\n\
          CSP recommendation: Window → Canvas → New Window, drag the new canvas tab out,\n\
          then View → Fit Window Size and select that floating second view.\n\n\
-         SAI2 fixed full canvas: use the SAI2 navigator button.\n\
-         Tip: after selecting, check the preview. It should show the intended canvas rather than toolbars or panel chrome.\n\n\
+         Tip: after selecting, adjust the recording region so it covers only the canvas rather than toolbars or panel chrome.\n\n\
          About overlap: the drawing app's own floating panels (e.g. SAI2 Color) are recorded as-is — that is expected, no cropping, no warning.\n\
          When another app comes to the foreground, recording pauses automatically and resumes when you go back.",
         "SAI2、Photoshop、Krita 和多数其他软件请使用【选择画布窗口】选择原始画布窗口。\n\
          画布的移动、缩放和旋转会按实际操作一并录制。\n\n\
          CSP 推荐：窗口 → 画布 → 新建窗口，将新画布标签页拖出，\n\
          再使用 视图 → 匹配窗口大小，然后选择这个浮动的第二画布视图。\n\n\
-         SAI2 如需固定采集完整画布，请使用【使用 SAI2 导航器】。\n\
-         💡提示：选择后查看左上角预览，应显示目标画布，而不是工具栏或面板外框。\n\n\
+         💡提示：选择窗口后请调整录制区域，使其只包含画布，而不是工具栏或面板外框。\n\n\
          ℹ️ 关于遮挡：绘画软件自己的浮动面板（SAI2 的「颜色」等）若压在画布上，\n\
          会照原样录进画面 —— 这是正常的，不做裁切、也不提示。\n\
          而当你切到其他软件时，说明此刻没有在画画，录制会自动暂停，切回画布即继续。",

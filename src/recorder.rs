@@ -77,10 +77,7 @@ pub struct RecorderConfig {
     /// 从用户选择的第二视图采集完整画布。
     pub canvas_window: bool,
     /// 窗口模式下的录制区域（目标窗口客户区坐标）；None = 整个客户区。
-    /// 导航器模式由录制线程自己检测画布区域，不使用此字段。
-    pub crop: Option<crate::navigator::CanvasRect>,
-    /// 旧兼容入口：自动查找 SAI2/CSP 导航器。
-    pub navigator: bool,
+    pub crop: Option<crate::detect::CanvasRect>,
 }
 
 pub struct Shared {
@@ -475,31 +472,6 @@ fn stream_queue_depth(width: i32, height: i32) -> usize {
     }
 }
 
-const NAV_LOW_VISIBILITY_RATIO: f32 = 0.10;
-const NAV_STABILITY_MAX_DIFF_RATIO: f32 = 0.02;
-const NAV_ABRUPT_CHANGE_RATIO: f32 = 0.20;
-
-fn should_stabilize_navigator_frame(navigator_mode: bool, visible_ratio: f32) -> bool {
-    navigator_mode && visible_ratio < NAV_LOW_VISIBILITY_RATIO
-}
-
-fn navigator_frame_is_stable(current: &Frame, verification: &Frame) -> bool {
-    current.width == verification.width
-        && current.height == verification.height
-        && current.changed_ratio(verification) <= NAV_STABILITY_MAX_DIFF_RATIO
-}
-
-fn raw_frame_hash(frame: &Frame) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in &frame.bgra {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash ^= frame.width as u64;
-    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    hash ^ frame.height as u64
-}
-
 impl StreamWriter {
     fn new(
         mut session: Session,
@@ -748,13 +720,10 @@ fn apply_marks(shared: &Shared, writer: &impl MarkerSink) {
 }
 
 fn run(cfg: &RecorderConfig, shared: &Arc<Shared>) -> Result<(), String> {
-    if cfg.navigator {
-        return run_navigator(cfg, shared);
-    }
     if cfg.canvas_window {
         let hwnd = cfg.hwnd as HWND;
         let info = win::describe(hwnd);
-        return run_canvas_capture(cfg, shared, hwnd, &info, false);
+        return run_canvas_capture(cfg, shared, hwnd, &info);
     }
     let hwnd = cfg.hwnd as HWND;
     let info = win::describe(hwnd);
@@ -973,19 +942,12 @@ fn run(cfg: &RecorderConfig, shared: &Arc<Shared>) -> Result<(), String> {
     Ok(())
 }
 
-fn run_navigator(cfg: &RecorderConfig, shared: &Arc<Shared>) -> Result<(), String> {
-    use crate::navigator;
-
-    let nav = navigator::probe(cfg.hwnd as HWND)?;
-    run_canvas_capture(cfg, shared, nav.capture.hwnd, &nav.root, true)
-}
-
 /// 把用户选定的窗口区域限制在当前客户区内；尺寸过小/越界时退回 None（整窗）。
 fn clamp_crop_rect(
-    rect: crate::navigator::CanvasRect,
+    rect: crate::detect::CanvasRect,
     width: i32,
     height: i32,
-) -> Option<crate::navigator::CanvasRect> {
+) -> Option<crate::detect::CanvasRect> {
     if width < 2 || height < 2 {
         return None;
     }
@@ -996,7 +958,7 @@ fn clamp_crop_rect(
     if w < 16 || h < 16 {
         return None;
     }
-    Some(crate::navigator::CanvasRect {
+    Some(crate::detect::CanvasRect {
         x,
         y,
         width: w,
@@ -1009,36 +971,24 @@ fn run_canvas_capture(
     shared: &Arc<Shared>,
     capture_hwnd: HWND,
     source_info: &win::WindowInfo,
-    navigator_mode: bool,
 ) -> Result<(), String> {
-    use crate::navigator;
+    use crate::detect;
 
     let target_pid = win::pid_of(capture_hwnd);
     // 抓帧器必须在本线程创建、使用和销毁（GDI/DWM 线程亲和性）。
-    let mut cap = if navigator_mode {
-        ThumbnailCapture::new_direct(capture_hwnd)?
-    } else {
-        ThumbnailCapture::new_preferred(capture_hwnd)?
-    };
+    let mut cap = ThumbnailCapture::new_preferred(capture_hwnd)?;
     let full = cap.grab()?;
-    let full_rect = navigator::CanvasRect {
+    let full_rect = detect::CanvasRect {
         x: 0,
         y: 0,
         width: full.width,
         height: full.height,
     };
-    let mut canvas_rect = if navigator_mode {
-        navigator::detect_canvas_rect(&full)?
-    } else {
-        match cfg
-            .crop
-            .and_then(|r| clamp_crop_rect(r, full.width, full.height))
-        {
-            Some(r) => r,
-            None => full_rect,
-        }
-    };
-    let initial = navigator::crop_canvas(&full, canvas_rect)?;
+    let mut canvas_rect = cfg
+        .crop
+        .and_then(|r| clamp_crop_rect(r, full.width, full.height))
+        .unwrap_or(full_rect);
+    let initial = detect::crop_canvas(&full, canvas_rect)?;
     let (rw, rh) = cap.size();
 
     std::fs::create_dir_all(&cfg.root)
@@ -1095,7 +1045,6 @@ fn run_canvas_capture(
                 .max(4)
         ],
     );
-    let mut raw_verify = Frame::new(0, 0, Vec::new());
     let mut raw_prev = Some(full);
     let mut prev: Option<Frame> = Some(initial);
     let mut next_tick = Instant::now() + interval;
@@ -1104,11 +1053,7 @@ fn run_canvas_capture(
     let mut grab_us: u64 = 0;
     let mut grab_n: u32 = 0;
     let mut grab_failures: u32 = 0;
-    let mut rect_failures: u32 = 0;
-    let mut unstable_frames: u32 = 0;
-    let mut unstable_candidate_hash: Option<u64> = None;
     let mut last_disk_check = Instant::now();
-    let mut last_rect_check = Instant::now();
     let mut rect_dirty = false;
 
     loop {
@@ -1163,9 +1108,7 @@ fn run_canvas_capture(
                             .max(4)
                     ],
                 );
-                raw_verify = Frame::new(0, 0, Vec::new());
-                unstable_candidate_hash = None;
-                logline!("[canvas-capture] 视图尺寸变化，重新定位画布 ({nw}x{nh})");
+                logline!("[canvas-capture] 视图尺寸变化，重新计算录制区域 ({nw}x{nh})");
             }
             Ok(false) => {}
             Err(e) => {
@@ -1185,153 +1128,55 @@ fn run_canvas_capture(
         grab_us += t_grab.elapsed().as_micros() as u64;
         grab_n += 1;
         match changed {
-            Ok(false) => {
-                unstable_candidate_hash = None;
-            }
+            Ok(false) => {}
             Ok(true) => {
                 grab_failures = 0;
-                let mut accept_frame = true;
-                let visible_ratio = win::client_visible_ratio(capture_hwnd);
-                if should_stabilize_navigator_frame(navigator_mode, visible_ratio) {
-                    std::thread::sleep(Duration::from_millis(8));
-                    match cap.grab_into(&mut raw_verify) {
-                        Ok(()) if navigator_frame_is_stable(&raw_cur, &raw_verify) => {
-                            std::mem::swap(&mut raw_cur, &mut raw_verify);
-                            let abrupt_change = raw_prev.as_ref().is_some_and(|previous| {
-                                previous.changed_ratio(&raw_cur) > NAV_ABRUPT_CHANGE_RATIO
-                            });
-                            if abrupt_change {
-                                let hash = raw_frame_hash(&raw_cur);
-                                if unstable_candidate_hash == Some(hash) {
-                                    unstable_candidate_hash = None;
-                                } else {
-                                    unstable_candidate_hash = Some(hash);
-                                    accept_frame = false;
-                                }
-                            } else {
-                                unstable_candidate_hash = None;
-                            }
-                        }
-                        Ok(()) => {
-                            unstable_candidate_hash = None;
-                            accept_frame = false;
-                        }
-                        Err(_) => {
-                            unstable_candidate_hash = None;
-                            accept_frame = false;
-                        }
-                    }
-                    if !accept_frame {
-                        unstable_frames = unstable_frames.saturating_add(1);
-                        shared.dropped.fetch_add(1, Ordering::SeqCst);
-                        if unstable_frames == 1 || unstable_frames % 10 == 0 {
-                            logline!(
-                                "[navigator] 忽略不稳定离屏画面 {unstable_frames} 次，可见比例 {:.1}%",
-                                visible_ratio * 100.0
-                            );
-                        }
-                    } else {
-                        unstable_frames = 0;
-                    }
-                }
-                if accept_frame {
-                    if navigator_mode
-                        && (rect_dirty
-                            || last_rect_check.elapsed() >= Duration::from_secs(30)
-                            || canvas_rect.width > raw_cur.width
-                            || canvas_rect.height > raw_cur.height
-                            || canvas_rect.x < 0
-                            || canvas_rect.y < 0
-                            || canvas_rect.x.saturating_add(canvas_rect.width) > raw_cur.width
-                            || canvas_rect.y.saturating_add(canvas_rect.height) > raw_cur.height)
-                    {
-                        last_rect_check = Instant::now();
-                        match navigator::detect_canvas_rect(&raw_cur) {
-                            Ok(rect) => {
-                                canvas_rect = rect;
-                                rect_dirty = false;
-                                rect_failures = 0;
-                            }
-                            Err(e) => {
-                                rect_failures += 1;
-                                shared.dropped.fetch_add(1, Ordering::SeqCst);
-                                rect_dirty = true;
-                                if rect_failures == 1 || rect_failures % 10 == 0 {
-                                    logline!(
-                                    "[navigator] 画布区域重新定位失败 {rect_failures} 次，继续使用上次有效区域：{e}"
-                                );
-                                }
-                            }
-                        }
-                    } else if !navigator_mode && rect_dirty {
-                        // 窗口尺寸变化后，用户选定区域仍按客户区坐标生效；越界就夹回当前客户区。
-                        canvas_rect = cfg
-                            .crop
-                            .and_then(|r| clamp_crop_rect(r, raw_cur.width, raw_cur.height))
-                            .unwrap_or(navigator::CanvasRect {
-                                x: 0,
-                                y: 0,
-                                width: raw_cur.width,
-                                height: raw_cur.height,
-                            });
-                        rect_dirty = false;
-                        last_rect_check = Instant::now();
-                    }
-                    let cropped = match navigator::crop_canvas(&raw_cur, canvas_rect) {
-                        Ok(frame) => {
-                            rect_failures = 0;
-                            Some(frame)
-                        }
-                        Err(e) => {
-                            rect_failures += 1;
-                            shared.dropped.fetch_add(1, Ordering::SeqCst);
-                            rect_dirty = true;
-                            raw_prev = None;
-                            logline!("[navigator] 上次画布区域已失效，等待重新定位：{e}");
-                            None
-                        }
-                    };
-                    if rect_failures >= 30 {
-                        return Err(format!("连续 {rect_failures} 次无法重新定位导航器画布"));
-                    }
-                    if let Some(cropped) = cropped {
-                        let image_changed = prev.as_ref().map_or(true, |previous| {
-                            previous.width != cropped.width
-                                || previous.height != cropped.height
-                                || previous.changed_enough_bytes(&cropped.bgra, cfg.threshold)
+                if rect_dirty {
+                    // 窗口尺寸变化后，用户选定区域仍按客户区坐标生效；越界就夹回当前客户区。
+                    canvas_rect = cfg
+                        .crop
+                        .and_then(|r| clamp_crop_rect(r, raw_cur.width, raw_cur.height))
+                        .unwrap_or(detect::CanvasRect {
+                            x: 0,
+                            y: 0,
+                            width: raw_cur.width,
+                            height: raw_cur.height,
                         });
-                        if image_changed {
-                            if shared.blank_warned.load(Ordering::SeqCst) {
-                                if !cropped.is_blank() {
-                                    shared.blank_warned.store(false, Ordering::SeqCst);
-                                }
-                            } else if cropped.is_blank() {
-                                shared.blank_warned.store(true, Ordering::SeqCst);
+                    rect_dirty = false;
+                }
+                let cropped = match detect::crop_canvas(&raw_cur, canvas_rect) {
+                    Ok(frame) => Some(frame),
+                    Err(e) => {
+                        shared.dropped.fetch_add(1, Ordering::SeqCst);
+                        rect_dirty = true;
+                        raw_prev = None;
+                        logline!("[canvas-window] 录制区域已失效，等待重新计算：{e}");
+                        None
+                    }
+                };
+                if let Some(cropped) = cropped {
+                    let image_changed = prev.as_ref().map_or(true, |previous| {
+                        previous.width != cropped.width
+                            || previous.height != cropped.height
+                            || previous.changed_enough_bytes(&cropped.bgra, cfg.threshold)
+                    });
+                    if image_changed {
+                        if shared.blank_warned.load(Ordering::SeqCst) {
+                            if !cropped.is_blank() {
+                                shared.blank_warned.store(false, Ordering::SeqCst);
                             }
-                            let (bw, bh) = shared.base_size();
-                            let to_save: &Frame = if cropped.width == bw && cropped.height == bh {
-                                &cropped
-                            } else {
-                                // 后续帧统一适配首帧画布尺寸，避免预览/视频在导航器调整尺寸时抖动。
-                                &cropped.fit_into(bw.max(1), bh.max(1), cfg.fill_rgb)
-                            };
-                            if writer.save(to_save) {
-                                prev = Some(cropped);
-                                let old = raw_prev.take();
-                                let next = old
-                                    .filter(|f| {
-                                        f.width == raw_cur.width && f.height == raw_cur.height
-                                    })
-                                    .unwrap_or_else(|| {
-                                        Frame::new(
-                                            raw_cur.width,
-                                            raw_cur.height,
-                                            vec![0u8; raw_cur.bgra.len()],
-                                        )
-                                    });
-                                raw_prev = Some(std::mem::replace(&mut raw_cur, next));
-                            }
+                        } else if cropped.is_blank() {
+                            shared.blank_warned.store(true, Ordering::SeqCst);
+                        }
+                        let (bw, bh) = shared.base_size();
+                        let to_save: &Frame = if cropped.width == bw && cropped.height == bh {
+                            &cropped
                         } else {
+                            // 后续帧统一适配首帧画布尺寸，避免预览/视频在窗口调整尺寸时抖动。
+                            &cropped.fit_into(bw.max(1), bh.max(1), cfg.fill_rgb)
+                        };
+                        if writer.save(to_save) {
+                            prev = Some(cropped);
                             let old = raw_prev.take();
                             let next = old
                                 .filter(|f| f.width == raw_cur.width && f.height == raw_cur.height)
@@ -1344,6 +1189,18 @@ fn run_canvas_capture(
                                 });
                             raw_prev = Some(std::mem::replace(&mut raw_cur, next));
                         }
+                    } else {
+                        let old = raw_prev.take();
+                        let next = old
+                            .filter(|f| f.width == raw_cur.width && f.height == raw_cur.height)
+                            .unwrap_or_else(|| {
+                                Frame::new(
+                                    raw_cur.width,
+                                    raw_cur.height,
+                                    vec![0u8; raw_cur.bgra.len()],
+                                )
+                            });
+                        raw_prev = Some(std::mem::replace(&mut raw_cur, next));
                     }
                 }
             }
@@ -1435,28 +1292,6 @@ mod tests {
         assert_eq!(stream_queue_depth(1920, 1080), 4);
         assert_eq!(stream_queue_depth(3840, 2160), 2);
         assert_eq!(stream_queue_depth(7680, 4320), 2);
-    }
-
-    #[test]
-    fn 低可见导航器启用稳定性校验() {
-        assert!(should_stabilize_navigator_frame(true, 0.05));
-        assert!(!should_stabilize_navigator_frame(true, 0.20));
-        assert!(!should_stabilize_navigator_frame(false, 0.0));
-    }
-
-    #[test]
-    fn 导航器连续抓帧稳定性判定() {
-        let a = Frame::new(10, 10, vec![0u8; 400]);
-        let mut almost_same = a.bgra.clone();
-        almost_same[0] = 255;
-        let stable = Frame::new(10, 10, almost_same);
-        let mut very_different = a.bgra.clone();
-        for pixel in very_different.chunks_exact_mut(4).take(4) {
-            pixel.fill(255);
-        }
-        let unstable = Frame::new(10, 10, very_different);
-        assert!(navigator_frame_is_stable(&a, &stable));
-        assert!(!navigator_frame_is_stable(&a, &unstable));
     }
 
     #[test]

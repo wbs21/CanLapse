@@ -240,7 +240,7 @@ impl Drop for Dib {
 ///
 /// ⚠️ 关键事实（在真实 SAI2 上实测得出）：**`DwmRegisterThumbnail` 不接受子窗口** ——
 /// 对子窗口调用返回 `E_INVALIDARG (0x80070057)`，因为 DWM 只合成顶层窗口。
-/// 部分绘画软件的画布子窗口也不能可靠地直接 `PrintWindow`；独立导航器等原生子窗口
+/// 部分绘画软件的画布子窗口也不能可靠地直接 `PrintWindow`；原生子窗口
 /// 则可以使用直接抓取模式。
 ///
 /// 所以抓"画布子窗口"的正确做法是三步：
@@ -266,7 +266,7 @@ pub struct ThumbnailCapture {
     out: (i32, i32),
     /// 缩放上限（宽度）；`i32::MAX` 表示不缩放（录制用，必须 1:1）
     max_w: i32,
-    /// 导航器模式始终直接抓源窗口，避免 DWM 在遮挡/离屏时冻结。
+    /// 始终直接抓源窗口，避免 DWM 在遮挡/离屏时冻结。
     direct_source: bool,
 }
 
@@ -291,7 +291,7 @@ impl ThumbnailCapture {
         }
     }
 
-    /// 始终直接抓取源窗口；用于 SAI2 导航器等需要持续刷新的源。
+    /// 始终直接抓取源窗口；用于需要持续刷新的原生子窗口。
     pub fn new_direct(target: HWND) -> Result<Self, String> {
         Self::new_inner(target, i32::MAX, true)
     }

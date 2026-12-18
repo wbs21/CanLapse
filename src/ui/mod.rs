@@ -57,7 +57,6 @@ use crate::win;
 // ---------------------------------------------------------------------------
 
 const ID_PICK: usize = 100;
-const ID_SAI_NAVIGATOR: usize = 101;
 const ID_HELP: usize = 102;
 const ID_STATUS: usize = 103;
 const ID_HDR_REC: usize = 110;
@@ -216,9 +215,9 @@ impl PreviewWorker {
     /// 启动预览线程并**立即返回**；首帧通过 `try_take()` 异步到达。
     ///
     /// 关键：`cap.grab()` 会走 `PrintWindow`（跨进程同步消息），目标窗口忙时
-    /// 可能阻塞很久。UI 线程绝不能在这里等首帧，否则点一下“使用 SAI2 导航器”
-    /// 整个界面就卡死。所以构造时只建线程和通道，首帧由定时器轮询取回。
-    fn new_async(target: HWND, max_w: i32, direct: bool) -> Self {
+    /// 可能阻塞很久。UI 线程绝不能在这里等首帧，所以构造时只建线程和通道，
+    /// 首帧由定时器轮询取回。
+    fn new_async(target: HWND, max_w: i32) -> Self {
         let (cmd_tx, cmd_rx) = sync_channel::<PreviewCmd>(4);
         let (frame_tx, frame_rx) = sync_channel::<Result<Frame, String>>(1);
         let target_raw = target as isize;
@@ -230,11 +229,7 @@ impl PreviewWorker {
                 );
             }
             let target = target_raw as HWND;
-            let mut cap = match if direct {
-                ThumbnailCapture::new_scaled_direct(target, max_w)
-            } else {
-                ThumbnailCapture::new_scaled_preferred(target, max_w)
-            } {
+            let mut cap = match ThumbnailCapture::new_scaled_preferred(target, max_w) {
                 Ok(capture) => capture,
                 Err(e) => {
                     send_latest_preview(&frame_tx, Err(e));
@@ -293,8 +288,8 @@ impl PreviewWorker {
     }
 
     /// 同步版：等待首帧后返回，供“选画布窗口”和停止录制后的预览恢复使用。
-    fn new(target: HWND, max_w: i32, direct: bool) -> Result<(Self, Frame), String> {
-        let worker = Self::new_async(target, max_w, direct);
+    fn new(target: HWND, max_w: i32) -> Result<(Self, Frame), String> {
+        let worker = Self::new_async(target, max_w);
         match worker.rx.recv_timeout(std::time::Duration::from_secs(5)) {
             Ok(Ok(frame)) => Ok((worker, frame)),
             Ok(Err(e)) => Err(e),
@@ -343,7 +338,6 @@ impl Drop for PreviewWorker {
 struct Ctl {
     title: HWND,
     btn_pick: HWND,
-    btn_sai_navigator: HWND,
     btn_help: HWND,
     status: HWND,
     hdr_rec: HWND,
@@ -378,8 +372,7 @@ struct App {
     auto_clean: bool,
     target: Option<win::WindowInfo>,
     canvas_window_mode: bool,
-    canvas_rect: Option<crate::navigator::CanvasRect>,
-    sai_navigator_mode: bool,
+    canvas_rect: Option<crate::detect::CanvasRect>,
     preview: Option<Frame>,
     preview_rect: RECT,
     pick_state: PickState,
@@ -399,8 +392,6 @@ struct App {
     preview_err: Option<(String, std::time::Instant)>,
     /// 上一次成功抓到的预览尺寸，尺寸变化时记一条日志（换目标/改窗口大小时有用）
     preview_size: (i32, i32),
-    /// 预览抓帧器的原始输出尺寸，用于判断是否需要重新定位导航画布。
-    preview_source_size: (i32, i32),
     /// 预览抓帧是否因"主窗口不可见"而暂停（对应的 DWM 缩略图已关掉合成）
     preview_hidden: bool,
 }
@@ -432,18 +423,11 @@ fn join_with_timeout(handle: Option<JoinHandle<()>>, timeout: std::time::Duratio
 
 impl App {
     fn status_text(&self) -> String {
-        if self.sai_navigator_mode {
-            let size = self
-                .canvas_rect
-                .map(|rect| format!("{}×{}", rect.width, rect.height))
-                .unwrap_or_else(|| "SAI2".to_string());
-            return lang::f(lang::K::StatusNavigator, &[&size]);
-        }
         if self.canvas_window_mode {
             let size = self
                 .canvas_rect
                 .map(|rect| format!("{}×{}", rect.width, rect.height))
-                .unwrap_or_else(|| "Navigator".to_string());
+                .unwrap_or_else(|| "Window".to_string());
             return lang::f(lang::K::StatusCanvasWindow, &[&size]);
         }
         // 把目标尺寸/类名带出来：用户一眼就能分辨"选中的是画布还是整个窗口"
@@ -464,13 +448,10 @@ impl App {
 
     /// 按当前录制区域裁剪预览帧。
     ///
-    /// 导航器模式下 `canvas_rect` 是“预览坐标”；窗口模式下它是目标窗口客户区坐标
-    /// （全分辨率），而预览帧可能被按比例缩小过，所以要按比例映射后再裁。
+    /// `canvas_rect` 是目标窗口客户区坐标（全分辨率），预览帧可能被按比例缩小过，
+    /// 所以要先按比例映射后再裁。
     fn crop_preview(&self, frame: &Frame) -> Option<Frame> {
         let rect = self.canvas_rect?;
-        if self.sai_navigator_mode {
-            return frame.crop(rect.x, rect.y, rect.width, rect.height).ok();
-        }
         if !self.canvas_window_mode {
             return None;
         }
@@ -493,19 +474,9 @@ impl App {
         let Some(target) = self.target.as_ref() else {
             return;
         };
-        match PreviewWorker::new(
-            target.hwnd,
-            scale::px(PREVIEW_MAX_W),
-            self.sai_navigator_mode,
-        ) {
+        match PreviewWorker::new(target.hwnd, scale::px(PREVIEW_MAX_W)) {
             Ok((worker, raw)) => {
                 self.preview_worker = Some(worker);
-                self.preview_source_size = (raw.width, raw.height);
-                if self.sai_navigator_mode {
-                    if let Ok(rect) = crate::navigator::detect_canvas_rect(&raw) {
-                        self.canvas_rect = Some(rect);
-                    }
-                }
                 let frame = self.crop_preview(&raw).unwrap_or(raw);
                 self.preview_size = (frame.width, frame.height);
                 self.preview = Some(frame);
@@ -581,8 +552,6 @@ fn compute_layout(app: &App, cw: i32) -> (Vec<(HWND, RECT, bool)>, RECT, i32) {
         rect(m + bw + gap, y, inner - bw - gap, scale::px(24)),
         true,
     );
-    y += scale::px(30);
-    push(c.btn_sai_navigator, rect(m, y, inner, scale::px(24)), true);
     y += scale::px(30);
     // 预览缩略图 + 右侧【开始录制】：按钮吃掉预览右侧的剩余宽度
     let preview_w = scale::px(PREVIEW_W);
@@ -885,7 +854,6 @@ impl App {
             target: None,
             canvas_window_mode: false,
             canvas_rect: None,
-            sai_navigator_mode: false,
             preview: None,
             preview_rect: rect(0, 0, 0, 0),
             pick_state: PickState::Empty,
@@ -901,7 +869,6 @@ impl App {
             relayouting: false,
             preview_err: None,
             preview_size: (0, 0),
-            preview_source_size: (0, 0),
             preview_hidden: false,
         }
     }
@@ -926,14 +893,6 @@ impl App {
             lang::s(lang::K::CanvasWindowMode),
             ws,
             ID_PICK,
-            f,
-        );
-        c.btn_sai_navigator = mk(
-            h,
-            "Button",
-            lang::s(lang::K::SaiNavigatorMode),
-            ws,
-            ID_SAI_NAVIGATOR,
             f,
         );
         c.btn_help = mk(h, "Button", lang::s(lang::K::HowToLocate), ws, ID_HELP, f);
@@ -1060,7 +1019,6 @@ impl App {
 
         // 深色主题：按钮/复选框/进度条自绘；下拉框与输入框交给系统深色主题
         theme::decorate(c.btn_pick, theme::Role::Ghost);
-        theme::decorate(c.btn_sai_navigator, theme::Role::Ghost);
         theme::decorate(c.btn_help, theme::Role::Ghost);
         theme::decorate(c.btn_record, theme::Role::Accent);
         theme::decorate(c.btn_open_out, theme::Role::Ghost);
@@ -1107,7 +1065,6 @@ impl App {
         for h in [
             c.title,
             c.btn_pick,
-            c.btn_sai_navigator,
             c.btn_help,
             c.status,
             c.hdr_rec,
@@ -1235,7 +1192,6 @@ impl App {
         unsafe {
             match id {
                 ID_PICK => self.select_canvas_window(),
-                ID_SAI_NAVIGATOR => self.select_sai_navigator(),
                 ID_HELP => self.show_help(),
                 ID_BTN_CLEAN => {
                     // 打开缓存根目录，让用户自己清理（替代原来的"提示"文字）
@@ -1407,11 +1363,6 @@ impl App {
                 lang::s(lang::K::CspCanvasTitle),
                 lang::s(lang::K::CspCanvasHelp),
             ),
-            (CanvasAppKind::Sai2, true) => confirm_titled(
-                self.hwnd,
-                lang::s(lang::K::Sai2CanvasTitle),
-                lang::s(lang::K::Sai2CanvasHelp),
-            ),
             _ => true,
         };
         if !proceed {
@@ -1452,27 +1403,24 @@ impl App {
             return;
         };
         // 区域确认后才启动实时预览。
-        let (preview_worker, raw_preview) =
-            match PreviewWorker::new(hwnd, scale::px(PREVIEW_MAX_W), false) {
-                Ok(value) => value,
-                Err(e) => {
-                    logline!("[canvas-window] 抓帧失败：{e}");
-                    self.restore_preview_worker();
-                    let t = win::wide(&lang::f(lang::K::GrabFailed, &[&e]));
-                    SetWindowTextW(self.ctl.status, t.as_ptr());
-                    return;
-                }
-            };
+        let (preview_worker, raw_preview) = match PreviewWorker::new(hwnd, scale::px(PREVIEW_MAX_W))
+        {
+            Ok(value) => value,
+            Err(e) => {
+                logline!("[canvas-window] 抓帧失败：{e}");
+                self.restore_preview_worker();
+                let t = win::wide(&lang::f(lang::K::GrabFailed, &[&e]));
+                SetWindowTextW(self.ctl.status, t.as_ptr());
+                return;
+            }
+        };
         self.preview_worker = Some(preview_worker);
         self.canvas_window_mode = true;
         self.canvas_rect = Some(rect);
-        self.sai_navigator_mode = false;
         self.pick_state = PickState::Ok;
         self.target = Some(info);
         // 首帧预览立即按用户确认的区域裁剪，不能先显示整窗再等定时器刷新。
-        let raw_size = (raw_preview.width, raw_preview.height);
         let cropped = self.crop_preview(&raw_preview).unwrap_or(raw_preview);
-        self.preview_source_size = raw_size;
         self.preview_size = (cropped.width, cropped.height);
         self.preview = Some(cropped);
         self.preview_err = None;
@@ -1492,88 +1440,6 @@ impl App {
         InvalidateRect(self.hwnd, std::ptr::null(), 1);
         UpdateWindow(self.hwnd);
         logline!("[pick] 同步重绘完成");
-    }
-
-    unsafe fn select_sai_navigator(&mut self) {
-        if self.enc.is_some()
-            || self.worker.is_some()
-            || self.shared.as_ref().is_some_and(|s| s.phase().is_running())
-        {
-            message(
-                self.hwnd,
-                lang::s(lang::K::Notice),
-                lang::s(lang::K::ExportInProgress),
-            );
-            return;
-        }
-        // 先停掉旧预览线程：否则旧 DWM 预览仍持有 SAI2 主窗口的缩略图，
-        // 新导航器预览再走 PrintWindow，两套抓帧器同时操作 SAI2 窗口树，
-        // 既可能拖慢探测，也会在旧线程收尾时把 UI 再卡 2 秒。
-        self.preview_worker = None;
-        self.preview_hidden = false;
-        let selected = self
-            .target
-            .as_ref()
-            .filter(|target| {
-                target.process.eq_ignore_ascii_case("sai2.exe")
-                    || target.process.eq_ignore_ascii_case("sai.exe")
-            })
-            .map(|target| target.hwnd)
-            .or_else(|| crate::navigator::find_sai2_main().map(|window| window.hwnd));
-        let Some(selected) = selected else {
-            logline!("[sai-navigator] 未找到 SAI2 主窗口/当前目标不是 SAI2");
-            message(
-                self.hwnd,
-                lang::s(lang::K::CannotRecord),
-                lang::s(lang::K::SaiNavigatorMissing),
-            );
-            return;
-        };
-        logline!(
-            "[sai-navigator] select begin selected=0x{:X}",
-            selected as isize
-        );
-        let nav = match crate::navigator::probe(selected) {
-            Ok(nav) => nav,
-            Err(e) => {
-                logline!("[sai-navigator] probe 失败: {e}");
-                let detail = if e == lang::s(lang::K::SaiNavigatorMissing) {
-                    e
-                } else {
-                    lang::f(lang::K::NavigatorFailed, &[&e])
-                };
-                message(self.hwnd, lang::s(lang::K::CannotRecord), &detail);
-                return;
-            }
-        };
-        logline!(
-            "[sai-navigator] probe ok root=0x{:X} capture=0x{:X} capture_class={}",
-            nav.root.hwnd as isize,
-            nav.capture.hwnd as isize,
-            nav.capture.class_name
-        );
-        // 异步启动预览：首帧（PrintWindow）在后台线程里等，UI 线程立即返回。
-        // 画布区域检测与裁剪交给 on_timer 在首帧到达后完成。
-        let preview_worker =
-            PreviewWorker::new_async(nav.capture.hwnd, scale::px(PREVIEW_MAX_W), true);
-        self.preview_worker = Some(preview_worker);
-        self.preview = None;
-        self.preview_size = (0, 0);
-        self.preview_source_size = (0, 0);
-        self.preview_err = None;
-        self.target = Some(nav.capture.clone());
-        self.canvas_window_mode = true;
-        self.canvas_rect = None;
-        self.sai_navigator_mode = true;
-        self.pick_state = PickState::Ok;
-        logline!(
-            "[sai-navigator] async preview started root=0x{:X} capture=0x{:X}",
-            nav.root.hwnd as isize,
-            nav.capture.hwnd as isize
-        );
-        self.refresh_labels();
-        InvalidateRect(self.hwnd, std::ptr::null(), 1);
-        UpdateWindow(self.hwnd);
     }
 
     unsafe fn show_help(&self) {
@@ -1638,13 +1504,12 @@ impl App {
             fill_rgb: [0, 0, 0],
             // GUI 流程启用"其他软件在前台就暂停"（用户点完录制会点进画布）
             fg_pause: true,
-            canvas_window: self.canvas_window_mode && !self.sai_navigator_mode,
-            crop: if self.canvas_window_mode && !self.sai_navigator_mode {
+            canvas_window: self.canvas_window_mode,
+            crop: if self.canvas_window_mode {
                 self.canvas_rect
             } else {
                 None
             },
-            navigator: self.sai_navigator_mode,
         };
         // 消耗掉录制开始前可能按住的 Esc，避免刚点开始就被误判为停止。
         let _ = win::escape_pressed_once();
@@ -1692,7 +1557,6 @@ impl App {
                 SetWindowTextW(self.ctl.status, text.as_ptr());
                 EnableWindow(self.ctl.btn_record, 0);
                 EnableWindow(self.ctl.btn_pick, 0);
-                EnableWindow(self.ctl.btn_sai_navigator, 0);
                 message(
                     self.hwnd,
                     lang::s(lang::K::RecordingFailed),
@@ -2108,41 +1972,12 @@ impl App {
                 if let Some(result) = self.preview_worker.as_ref().and_then(|w| w.try_take()) {
                     match result {
                         Ok(raw) => {
-                            let source_size = (raw.width, raw.height);
-                            let source_changed = source_size != self.preview_source_size;
-                            self.preview_source_size = source_size;
-                            // 异步启动的导航器预览：首帧到达后才做区域检测；
-                            // 检测失败时每帧重试，但只在源尺寸变化时记一次日志，避免刷屏。
-                            if self.sai_navigator_mode
-                                && (source_changed || self.canvas_rect.is_none())
-                            {
-                                match crate::navigator::detect_canvas_rect(&raw) {
-                                    Ok(rect) => {
-                                        self.canvas_rect = Some(rect);
-                                        logline!(
-                                            "[preview] 导航画布区域更新为 ({},{},{},{})",
-                                            rect.x,
-                                            rect.y,
-                                            rect.width,
-                                            rect.height
-                                        );
-                                    }
-                                    Err(e) => {
-                                        if source_changed {
-                                            logline!("[preview] 导航画布区域检测失败：{e}");
-                                        }
-                                    }
-                                }
-                            }
-                            // 普通窗口模式：区域由用户在选区浮层里确定，不能在这里被“整窗”覆盖。
+                            // 区域由用户在选区浮层里确定，不能在这里被“整窗”覆盖。
                             // 只有旧路径/尚未选择区域时才退回整个客户区。
-                            if self.canvas_window_mode
-                                && !self.sai_navigator_mode
-                                && self.canvas_rect.is_none()
-                            {
+                            if self.canvas_window_mode && self.canvas_rect.is_none() {
                                 if let Some(target) = &self.target {
                                     let (width, height) = target.client_size();
-                                    self.canvas_rect = Some(crate::navigator::CanvasRect {
+                                    self.canvas_rect = Some(crate::detect::CanvasRect {
                                         x: 0,
                                         y: 0,
                                         width,

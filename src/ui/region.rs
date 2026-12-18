@@ -29,10 +29,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
+use crate::detect::CanvasRect;
 use crate::frame::Frame;
 use crate::lang;
 use crate::logline;
-use crate::navigator::CanvasRect;
 use crate::win::{self, WindowInfo};
 
 const CLASS: &str = "CanLapseRegionOverlay";
@@ -125,9 +125,9 @@ fn full_target(tw: i32, th: i32) -> CanvasRect {
     }
 }
 
-/// 自动建议区域：优先复用导航器那套检测；失败则整窗。
+/// 自动建议区域：使用边缘背景色检测；失败则整窗。
 fn auto_region(frame: &Frame) -> CanvasRect {
-    match crate::navigator::detect_canvas_rect(frame) {
+    match crate::detect::detect_canvas_rect(frame) {
         Ok(r) => r,
         Err(e) => {
             logline!("[region] 自动识别失败，默认整个窗口：{e}");

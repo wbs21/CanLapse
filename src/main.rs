@@ -7,7 +7,7 @@
 
 // 模块都在 lib（src/lib.rs）里；这里按名字引入，CLI 用到的路径写法保持不变，
 // 与 GUI 入口（src/bin/canlapse-gui.rs）共用同一份实现。
-use canlapse::{capture, encode, navigator, recorder, session, ui, win};
+use canlapse::{capture, encode, recorder, session, ui, win};
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -33,8 +33,6 @@ struct RecordArgs {
     no_fg_pause: bool,
     /// 从用户指定的第二视图采集完整画布。
     canvas_window: bool,
-    /// 旧兼容入口：自动查找 SAI2/CSP 导航器。
-    navigator: bool,
 }
 
 impl Default for RecordArgs {
@@ -51,7 +49,6 @@ impl Default for RecordArgs {
             quiet: false,
             no_fg_pause: false,
             canvas_window: false,
-            navigator: false,
         }
     }
 }
@@ -111,7 +108,6 @@ fn parse_record_args(args: &[String]) -> Result<RecordArgs, String> {
             "--quiet" => a.quiet = true,
             "--no-fg-pause" => a.no_fg_pause = true,
             "--full-view" | "--full" => a.canvas_window = true,
-            "--navigator" | "--nav" => a.navigator = true,
             other => return Err(format!("record 不支持参数 {other}")),
         }
         i += 1;
@@ -149,11 +145,8 @@ fn help() {
   --no-fg-pause        关闭"其他软件在前台就暂停抓帧"。
                        默认开启该规则（切到别的软件=没在画画，自动暂停）；
                        但命令行录**后台窗口**时必须关掉，否则会一直暂停、一帧都不出。
-  --navigator          从 SAI2/CSP 分离导航器录制完整画布。
-                       自动查找导航器、裁掉标题/边距；目标可省略。
   --full-view          采集用户选择的画布窗口。
-                       CSP 推荐使用匹配窗口大小的第二画布视图；
-                       SAI2 如需固定完整画布，请改用 --navigator。
+                       CSP 推荐使用匹配窗口大小的第二画布视图。
 
 导出选项（canlapse encode）:
   --session DIR        会话缓存目录（必填）
@@ -241,13 +234,6 @@ fn cmd_sessions(root: &std::path::Path) -> i32 {
 }
 
 fn resolve_target(a: &RecordArgs) -> Option<win::WindowInfo> {
-    if a.navigator && !a.pick && a.hwnd.is_none() && a.title.is_none() {
-        if let Some(main) = navigator::find_navigator_main() {
-            return Some(main);
-        }
-        eprintln!("未找到受支持的 SAI2/CSP 窗口。请先启动软件并分离导航器。");
-        return None;
-    }
     if a.pick {
         let hwnd = win::pick_window_interactive(std::ptr::null_mut(), None)?;
         return Some(win::describe(hwnd));
@@ -291,11 +277,7 @@ fn unique_timelapse_output() -> PathBuf {
 }
 
 fn cmd_record(a: RecordArgs) -> i32 {
-    if a.canvas_window && a.navigator {
-        eprintln!("--full-view 和 --navigator 不能同时使用");
-        return 2;
-    }
-    if !a.canvas_window && !a.navigator && !capture::composition_enabled() {
+    if !a.canvas_window && !capture::composition_enabled() {
         eprintln!("桌面合成（DWM）未开启，无法使用缩略图抓帧。");
         return 2;
     }
@@ -313,21 +295,6 @@ fn cmd_record(a: RecordArgs) -> i32 {
         None => return 1,
     };
     println!("目标: {}", info.label());
-    if a.navigator {
-        match navigator::probe(info.hwnd) {
-            Ok(nav) => {
-                let (w, h) = nav.capture.client_size();
-                println!(
-                    "导航器: root=0x{:X} capture=0x{:X} {}x{}",
-                    nav.root.hwnd as isize, nav.capture.hwnd as isize, w, h
-                );
-            }
-            Err(e) => {
-                eprintln!("导航器模式不可用: {e}");
-                return 2;
-            }
-        }
-    }
 
     let root = a.out.clone().unwrap_or_else(cache_root);
     let removed = canlapse::fsutil::cleanup_stale_temps(&root, canlapse::fsutil::STALE_TEMP_AGE);
@@ -352,18 +319,8 @@ fn cmd_record(a: RecordArgs) -> i32 {
     );
     if a.canvas_window {
         println!("模式: 画布窗口（CSP 推荐使用匹配窗口大小的第二视图）");
-    } else if a.navigator {
-        println!("模式: 导航器兼容模式");
-    }
-    if a.navigator {
-        println!(
-            "提示: 导航器模式会录制固定方向的全画布，并自动裁掉导航器标题和边距；\n\
-             录制中请保持导航器尺寸不变。"
-        );
-    } else if a.canvas_window {
         println!(
             "提示: CSP 建议在第二画布视图中选择“视图 → 匹配窗口大小”；\n\
-             SAI2 如需固定采集完整画布，请使用 --navigator。\n\
              Photoshop、Krita 等其他软件请选择原始画布窗口，画布的移动、缩放和旋转会一并录制。"
         );
     } else {
@@ -385,7 +342,6 @@ fn cmd_record(a: RecordArgs) -> i32 {
         fg_pause: !a.no_fg_pause,
         canvas_window: a.canvas_window,
         crop: None,
-        navigator: a.navigator,
     };
     let shared = recorder::Shared::new();
     let worker = recorder::spawn(cfg, shared.clone());
@@ -655,7 +611,7 @@ fn cmd_doctor() -> i32 {
         if comp {
             "已开启 ✓"
         } else {
-            "未开启 ✗ —— 普通缩略图抓帧不可用；完整画布/导航器模式仍可使用"
+            "未开启 ✗ —— 普通缩略图抓帧不可用；--full-view 模式仍可使用"
         }
     );
 
@@ -805,12 +761,12 @@ mod tests {
             "2.5".into(),
             "--threshold".into(),
             "0.006".into(),
-            "--navigator".into(),
+            "--full-view".into(),
         ])
         .unwrap();
         assert_eq!(args.hwnd, Some(0x1234));
         assert_eq!(args.fps, 2.5);
         assert_eq!(args.threshold, 0.006);
-        assert!(args.navigator);
+        assert!(args.canvas_window);
     }
 }

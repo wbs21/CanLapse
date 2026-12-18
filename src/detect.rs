@@ -1,12 +1,9 @@
-//! SAI2 / CLIP STUDIO PAINT 分离导航器采集。
+//! 画布区域自动检测（供窗口录制选区浮层使用）。
 //!
-//! 导航器始终显示固定方向、完整画布的合成缩略图，因此不需要画布校准。
-//! 本模块只读取窗口结构和捕获像素，不注入或操作 SAI2。
-
-use windows_sys::Win32::Foundation::HWND;
+//! 通过“边缘背景色 + 最大连续行列”估计画布在截图中的位置；检测失败时由
+//! 调用方退回整个窗口，让用户手动调整。
 
 use crate::frame::Frame;
-use crate::win::{self, WindowInfo};
 
 const MIN_CANVAS_EDGE: i32 = 64;
 const MIN_CANVAS_AREA_RATIO: f64 = 0.03;
@@ -17,147 +14,6 @@ pub struct CanvasRect {
     pub y: i32,
     pub width: i32,
     pub height: i32,
-}
-
-#[derive(Clone)]
-pub struct NavigatorProbe {
-    /// 独立导航器顶层窗口（标题通常为“导航器”或“Navigator”）。
-    pub root: WindowInfo,
-    /// 实际绘制导航缩略图的内部窗口。
-    pub capture: WindowInfo,
-}
-
-fn is_navigator_title(title: &str) -> bool {
-    let t = title.trim().to_lowercase();
-    [
-        "导航器",
-        "導航器",
-        "navigator",
-        "ナビゲータ",
-        "ナビゲーター",
-    ]
-    .iter()
-    .any(|base| {
-        t == *base
-            || t.strip_prefix(base).is_some_and(|suffix| {
-                !suffix.is_empty()
-                    && suffix
-                        .trim_start()
-                        .chars()
-                        .all(|c| c.is_ascii_digit() || c == '#')
-            })
-    })
-}
-
-fn is_sai_root(info: &WindowInfo) -> bool {
-    info.class_name == "sflRootWindow"
-        && (info.process.eq_ignore_ascii_case("sai2.exe")
-            || info.process.eq_ignore_ascii_case("sai.exe"))
-}
-
-fn is_csp_window(info: &WindowInfo) -> bool {
-    info.process
-        .to_ascii_lowercase()
-        .starts_with("clipstudiopaint")
-}
-
-fn is_supported_window(info: &WindowInfo) -> bool {
-    is_sai_root(info) || is_csp_window(info)
-}
-
-/// 查找当前面积最大的受支持主窗口，用于自动选择导航器。
-pub fn find_navigator_main() -> Option<WindowInfo> {
-    win::list_windows()
-        .into_iter()
-        .filter(|w| is_supported_window(w) && !is_navigator_title(&w.title))
-        .max_by_key(|w| {
-            let (cw, ch) = w.client_size();
-            cw as i64 * ch as i64
-        })
-}
-
-/// 查找当前面积最大的 SAI2 主窗口。
-pub fn find_sai2_main() -> Option<WindowInfo> {
-    win::list_windows()
-        .into_iter()
-        .filter(|w| is_sai_root(w) && !is_navigator_title(&w.title))
-        .max_by_key(|w| {
-            let (cw, ch) = w.client_size();
-            cw as i64 * ch as i64
-        })
-}
-
-/// 从 SAI2/CSP 主窗口、画布子窗口或导航器窗口定位分离导航器。
-pub fn probe(selected: HWND) -> Result<NavigatorProbe, String> {
-    if !win::is_window_alive(selected) {
-        return Err("绘画软件窗口已关闭或句柄无效".into());
-    }
-
-    let selected_info = win::describe(selected);
-    let selected_root = win::root_of(selected);
-    let selected_root_info = win::describe(selected_root);
-    let pid = if selected_info.pid != 0 {
-        selected_info.pid
-    } else {
-        selected_root_info.pid
-    };
-    let is_sai = is_sai_root(&selected_info) || is_sai_root(&selected_root_info);
-
-    let root = if is_navigator_title(&selected_info.title) && is_supported_window(&selected_info) {
-        selected_info
-    } else if is_navigator_title(&selected_root_info.title)
-        && is_supported_window(&selected_root_info)
-    {
-        selected_root_info
-    } else {
-        win::list_windows()
-            .into_iter()
-            .filter(|w| w.pid == pid && is_supported_window(w) && is_navigator_title(&w.title))
-            .max_by_key(|w| {
-                let (cw, ch) = w.client_size();
-                cw as i64 * ch as i64
-            })
-            .ok_or_else(|| {
-                if is_sai {
-                    crate::lang::s(crate::lang::K::SaiNavigatorMissing).to_string()
-                } else {
-                    "未找到独立的“导航器”窗口。请先在 CSP 中打开导航器并保持为独立窗口。"
-                        .to_string()
-                }
-            })?
-    };
-
-    let (rw, rh) = root.client_size();
-    if rw < 120 || rh < 120 {
-        return Err(format!(
-            "导航器窗口太小（{rw}x{rh}）。请先放大导航器，让完整画布尽量占满窗口。"
-        ));
-    }
-
-    let capture = if is_sai_root(&root) {
-        // SAI2: root → 内容容器 → 缩略图绘制窗口，另有底部控件。
-        let root_area = rw as i64 * rh as i64;
-        win::list_child_windows(root.hwnd)
-            .into_iter()
-            .filter(|w| {
-                let (cw, ch) = w.client_size();
-                let area = cw as i64 * ch as i64;
-                cw >= rw / 2
-                    && ch >= rh / 2
-                    && area >= root_area * 55 / 100
-                    && area <= root_area * 96 / 100
-            })
-            .max_by_key(|w| {
-                let (cw, ch) = w.client_size();
-                cw as i64 * ch as i64
-            })
-            .ok_or_else(|| "导航器内部结构无法识别，未找到缩略图子窗口".to_string())?
-    } else {
-        // CSP 的导航画面直接绘制在独立顶层窗口中，没有可用的大尺寸子窗口。
-        root.clone()
-    };
-
-    Ok(NavigatorProbe { root, capture })
 }
 
 fn channel_diff(a: [u8; 3], b: [u8; 3]) -> i32 {
@@ -258,7 +114,7 @@ fn detect_with_background(
             .is_some_and(|c| channel_diff(c, background) > threshold)
     };
 
-    // 排除导航器最外圈 1~2px 的立体边框/阴影。
+    // 排除窗口最外圈 1~2px 的立体边框/阴影。
     let pad = (frame.width.min(frame.height) / 150).clamp(4, 10);
     let scan_left = pad;
     let scan_right = if pad_right_edge {
@@ -278,9 +134,9 @@ fn detect_with_background(
     let col_threshold = (frame.height as f32 * 0.40) as i32;
     let col_mask: Vec<bool> = col_hits.iter().map(|n| *n >= col_threshold).collect();
     let (left, right) =
-        longest_true_run(&col_mask).ok_or_else(|| "导航器中未识别到画布列".to_string())?;
+        longest_true_run(&col_mask).ok_or_else(|| "截图中未识别到画布列".to_string())?;
     if right <= left + 20 {
-        return Err("导航器中识别到的画布宽度异常".into());
+        return Err("截图中识别到的画布宽度异常".into());
     }
 
     let mut row_hits = vec![0i32; frame.height as usize];
@@ -295,12 +151,12 @@ fn detect_with_background(
     let row_threshold = (row_span as f32 * 0.50) as i32;
     let row_mask: Vec<bool> = row_hits.iter().map(|n| *n >= row_threshold).collect();
     let (top, bottom) =
-        longest_true_run(&row_mask).ok_or_else(|| "导航器中未识别到画布行".to_string())?;
+        longest_true_run(&row_mask).ok_or_else(|| "截图中未识别到画布行".to_string())?;
     if bottom <= top + 20 {
-        return Err("导航器中识别到的画布高度异常".into());
+        return Err("截图中识别到的画布高度异常".into());
     }
 
-    // 边缘可能有 1px 抗锯齿/描边，内缩 1px，避免把导航器边框写进成片。
+    // 边缘可能有 1px 抗锯齿/描边，内缩 1px，避免把窗口边框写进成片。
     let x = (left + 1).min(right);
     let y = top;
     let width = (right - x).max(1);
@@ -312,7 +168,7 @@ fn detect_with_background(
         || canvas_area as f64 / (frame_area.max(1) as f64) < MIN_CANVAS_AREA_RATIO
     {
         return Err(format!(
-            "自动定位的画布区域过小或不可靠（{width}x{height}）。请调整导航器缩放后重试。"
+            "自动定位的画布区域过小或不可靠（{width}x{height}）。请调整窗口或画布大小后重试。"
         ));
     }
     Ok(CanvasRect {
@@ -363,16 +219,16 @@ fn trim_unstable_rows(
     (y, height)
 }
 
-/// 从导航器抓图中自动定位实际画布。
+/// 从截图中自动定位实际画布。
 ///
-/// 首选“导航器边缘背景色”差分，适合画布四周有留白的常见情况。若画布与
+/// 首选“边缘背景色”差分，适合画布四周有留白的常见情况。若画布与
 /// 右侧背景同为白色并几乎填满窗口，则退回“标题栏/外框颜色”差分。
 pub fn detect_canvas_rect(frame: &Frame) -> Result<CanvasRect, String> {
     if frame.width < 80 || frame.height < 80 {
-        return Err("导航器抓图太小，无法定位画布区域".into());
+        return Err("截图太小，无法定位画布区域".into());
     }
 
-    let edge = edge_background(frame).ok_or_else(|| "无法读取导航器背景色".to_string())?;
+    let edge = edge_background(frame).ok_or_else(|| "无法读取窗口背景色".to_string())?;
     let first = detect_with_background(frame, edge, 32, true);
     if first.is_ok() {
         return first;
@@ -381,7 +237,7 @@ pub fn detect_canvas_rect(frame: &Frame) -> Result<CanvasRect, String> {
     let second = detect_with_background(frame, chrome, 20, false);
     if let Ok(rect) = second {
         crate::logline!(
-            "[navigator] 画布检测使用外框回退 bg=({},{},{}) rect=({},{},{},{})",
+            "[detect] 画布检测使用外框回退 bg=({},{},{}) rect=({},{},{},{})",
             chrome[0],
             chrome[1],
             chrome[2],
@@ -443,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    fn 最大导航器中的窄画布不被半宽条件误判() {
+    fn 最大视图中的窄画布不被半宽条件误判() {
         let page = CanvasRect {
             x: 125,
             y: 8,
@@ -459,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn 白色画布填满导航器时使用外框回退() {
+    fn 白色画布填满视图时使用外框回退() {
         let page = CanvasRect {
             x: 4,
             y: 23,
@@ -497,24 +353,5 @@ mod tests {
         assert!((got.y - 20).abs() <= 1);
         assert!((got.width - 396).abs() <= 2);
         assert!((got.height - 530).abs() <= 2);
-    }
-
-    #[test]
-    fn 识别csp进程和导航器标题() {
-        let info = WindowInfo {
-            hwnd: std::ptr::null_mut(),
-            title: "导航器".into(),
-            class_name: "csp-window".into(),
-            pid: 1,
-            process: "clipstudiopaint504.exe".into(),
-            rect: unsafe { std::mem::zeroed() },
-            client: unsafe { std::mem::zeroed() },
-            minimized: false,
-        };
-        assert!(is_csp_window(&info));
-        assert!(is_supported_window(&info));
-        assert!(is_navigator_title(&info.title));
-        assert!(is_navigator_title("Navigator 2"));
-        assert!(!is_navigator_title("Navigator settings"));
     }
 }

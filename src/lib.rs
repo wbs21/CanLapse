@@ -10,13 +10,13 @@
 //! 2. 同一份代码被两个 bin 各编译一遍，既慢又容易只改了一处。
 
 pub mod capture;
+pub mod detect;
 pub mod encode;
 pub mod frame;
 pub mod fsutil;
 pub mod img_io;
 pub mod lang;
 pub mod log;
-pub mod navigator;
 pub mod recorder;
 pub mod session;
 pub mod ui;
