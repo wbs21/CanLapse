@@ -32,6 +32,12 @@ if (Test-Path $readme) {
 }
 
 # 许可与第三方声明：LGPL/BSD 要求随二进制一起分发
+# 窗口采集方法说明（“如何定位窗口”按钮会优先打开这份 PDF）
+$guide = Join-Path $root 'docs\CanLapse窗口采集方法提升.pdf'
+if (Test-Path $guide) {
+    Copy-Item $guide $dist
+}
+
 Copy-Item (Join-Path $root 'LICENSE') $dist -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $root 'THIRD-PARTY-NOTICES.md') $dist -ErrorAction SilentlyContinue
 $lic = Join-Path $dist 'licenses'

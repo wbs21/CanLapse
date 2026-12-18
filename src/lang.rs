@@ -134,24 +134,39 @@ keys! {
     ThreadTimeout   => ("The recording thread did not finish in time. Please close and reopen CanLapse.", "录制线程未能及时收尾，请关闭并重新打开 CanLapse。"),
     DeleteConfirm   => ("Delete session “{}” and all of its cached data?", "确定删除会话「{}」及其全部缓存数据吗？"),
 
-    // 帮助正文
-    HelpTitle       => ("How to locate the canvas window", "如何定位画布窗口"),
+    // 帮助正文（优先打开随包 PDF；PDF 不在时回退到这份文本）
+    HelpTitle       => ("CanLapse capture guide", "CanLapse 窗口采集方法提升"),
     HelpBody        => (
-        "Select the original canvas window for SAI2, Photoshop, Krita, and most other apps.\n\
-         Canvas pan, zoom, and rotation are recorded as they happen.\n\n\
-         CSP recommendation: Window → Canvas → New Window, drag the new canvas tab out,\n\
-         then View → Fit Window Size and select that floating second view.\n\n\
-         Tip: after selecting, adjust the recording region so it covers only the canvas rather than toolbars or panel chrome.\n\n\
-         About overlap: the drawing app's own floating panels (e.g. SAI2 Color) are recorded as-is — that is expected, no cropping, no warning.\n\
-         When another app comes to the foreground, recording pauses automatically and resumes when you go back.",
-        "SAI2、Photoshop、Krita 和多数其他软件请使用【选择画布窗口】选择原始画布窗口。\n\
-         画布的移动、缩放和旋转会按实际操作一并录制。\n\n\
-         CSP 推荐：窗口 → 画布 → 新建窗口，将新画布标签页拖出，\n\
-         再使用 视图 → 匹配窗口大小，然后选择这个浮动的第二画布视图。\n\n\
-         💡提示：选择窗口后请调整录制区域，使其只包含画布，而不是工具栏或面板外框。\n\n\
-         ℹ️ 关于遮挡：绘画软件自己的浮动面板（SAI2 的「颜色」等）若压在画布上，\n\
-         会照原样录进画面 —— 这是正常的，不做裁切、也不提示。\n\
-         而当你切到其他软件时，说明此刻没有在画画，录制会自动暂停，切回画布即继续。",
+        "SAI2 dual-view capture:\n\
+         1. View → New Floating View. Resize the new view to match the canvas aspect ratio, then press Ctrl+0 to fit the canvas. This view is for recording only; do not pan, zoom, or rotate it. Larger view = sharper recording.\n\
+         2. Click Select Canvas Window, click inside the recording view, align the region border to the canvas edges, then confirm.\n\
+         3. Choose frame density (lower is better for long sessions) and change sensitivity (larger canvases need higher sensitivity).\n\
+         4. Create another floating view for drawing. Drawing in it syncs to the first view; zooming or rotating the drawing view does not affect the recording view.\n\n\
+         CSP dual-view capture:\n\
+         1. Window → Always show canvas tabs. Drag the canvas tab out to float it, match the window aspect ratio to the canvas, press Ctrl+0.\n\
+         2. Steps 2-3 are the same as SAI2.\n\
+         3. Window → Canvas → New Window creates a synchronized second view. Draw in the new view and record the first view.\n\n\
+         Krita dual-view capture:\n\
+         1. Settings → Configure Krita → General → Window, choose Subwindow, then float the canvas; if it does not float, switch to Tabbed and back.\n\
+         2. Steps 2-3 are the same as SAI2.\n\
+         3. Window → New View, choose the canvas name, to create the second canvas window.\n\n\
+         Photoshop:\n\
+         Window → Arrange → New Window for xxx creates another window on the same document. It can float freely; zoom, layer visibility, and preview settings may differ while edits stay in sync.",
+        "SAI2 双视图采集方法：\n\n\
+         第一步：在视图下拉菜单，点击“新建浮动视图”。将新建的画布视图调整到合适大小，比例与画布比例一致。按 Ctrl+0，将画面充满视图窗口。这个是我们将要录制的窗口，窗口越大录制越清晰。此视图窗口只录制，不画画，不缩放旋转。\n\n\
+         第二步：点击 CanLapse 的【选择画布窗口】按钮，出现窗口选择框，在刚刚设置好的画布窗口内点击选择。然后调整录制的边框，与画布边缘对齐。点击确认后，返回 CanLapse 主窗口。\n\n\
+         第三步：调节每秒录制的帧数，长时间作画建议使用较低的帧数录制。调节画面检测灵敏度，这个就是检测画布上有没有新的修改；画布越大，要选越高灵敏度。\n\n\
+         第四步：再次新建一个浮动视图。第一个浮动视图只用来录制，第二个浮动视图用来作画。第二个浮动视图的作画动作，会同步显示到第一个浮动视图上。第二个浮动视图缩放旋转，不影响第一个视图是完整画布。\n\n\
+         CSP 双视图操作方法：\n\n\
+         第一步：在下拉菜单【窗口】→【始终显示画布标签】，打上勾。在画布标签栏拖动标签，让画布窗口浮动。然后调整画布窗口比例，与画布比例一致，按 Ctrl+0，将画面充满视图窗口。\n\n\
+         第二步、第三步与 SAI2 操作步骤一致。\n\n\
+         第四步：下拉菜单【窗口】→【画布】→【新建窗口】，会生成同文件的同步视图，在这个视图窗口作画，第一个窗口录制视频。\n\n\
+         Krita 双视图操作方法：\n\n\
+         第一步：先在下拉菜单【设置】→【配置 Krita】→【窗口】，选择“子窗口”，这样就可以让画布窗口浮动出来。如果没有浮动出来，那么就切换回标签页，再切换回子窗口。\n\n\
+         第二步、第三步与 SAI2 操作步骤一致。\n\n\
+         第四步：在下拉菜单【窗口】→【新建视图】，选择画布的名字，就可以新建第二个画布窗口。\n\n\
+         Photoshop：\n\n\
+         菜单：窗口 → 排列 → 为 xxx 新建窗口。生成同一个文件的另一个文档窗口，可以浮动、自由摆放；缩放、图层可见性、预览设置可以不一样，编辑同步。",
     ),
 
     // ---- 合成弹窗 ----

@@ -30,6 +30,7 @@ use windows_sys::Win32::System::Threading::{
     CreateMutexW, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_F8};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
     EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow,
@@ -130,6 +131,31 @@ pub fn process_name(pid: u32) -> String {
 /// 但子窗口（尤其是跨进程的自定义控件）会同步发 `WM_GETTEXT`。如果 SAI2 当时
 /// 正在重绘/拖拽或消息循环卡住，UI 线程会被无限期阻塞。这里对子窗口改用
 /// `SendMessageTimeoutW`，超时直接返回空标题，宁可少一个诊断字段也不能卡界面。
+/// 用系统默认程序打开文件或目录。
+pub fn open_path(path: &std::path::Path) -> Result<(), String> {
+    let verb = wide("open");
+    let file = wide(&path.to_string_lossy());
+    let h = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            null(),
+            null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    let code = h as isize;
+    if code <= 32 {
+        Err(format!(
+            "ShellExecuteW 打开失败（code={code}）：{}",
+            path.display()
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 pub fn window_title(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
     let is_top_level = unsafe { GetParent(hwnd).is_null() };
