@@ -212,6 +212,7 @@ keys! {
     RegionOk        => ("OK", "确定"),
     RegionCancel    => ("Cancel", "取消"),
     RegionSize      => ("{} × {} px", "{} × {} 像素"),
+    AdjustRegionHint => ("Adjust the selection box", "请调整选择框"),
 }
 
 /// 取文案

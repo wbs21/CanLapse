@@ -1430,6 +1430,12 @@ impl App {
             win::root_of(hwnd) as isize,
             win::ancestor_chain(hwnd)
         );
+        // 选完窗口后，拾取提示条改为“请调整选择框”，在选区浮层期间继续留在屏幕上。
+        let adjust_hint = win::wide(lang::s(lang::K::AdjustRegionHint));
+        SetWindowTextW(hint.0, adjust_hint.as_ptr());
+        InvalidateRect(hint.0, std::ptr::null(), 1);
+        UpdateWindow(hint.0);
+        SetWindowTextW(self.ctl.status, adjust_hint.as_ptr());
         // 自动识别只需要一帧，抓完立即销毁抓帧器；调整区域期间不运行预览线程。
         let auto_frame = capture_region_frame(hwnd);
         // 让用户先确认录制区域：主窗暂时最小化，浮层直接透出目标窗口的真实屏幕内容。
