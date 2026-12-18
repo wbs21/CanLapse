@@ -83,16 +83,12 @@ struct Menu {
 struct State {
     target_w: i32,
     target_h: i32,
-    /// 目标窗口客户区左上角在浮层（虚拟桌面）客户区坐标中的位置。
-    origin_x: i32,
-    origin_y: i32,
     sel: CanvasRect,
     auto_sel: CanvasRect,
     win_x: i32,
     win_y: i32,
     win_w: i32,
     win_h: i32,
-    /// 当前显示器工作区（浮层客户区坐标，扣掉任务栏）。
     work: RECT,
     dpi: f64,
     menu_h: i32,
@@ -201,19 +197,18 @@ impl State {
         let size_w = px(self.dpi, 92.0);
         let needed =
             pad + size_w + gap + bw_auto + gap + bw_all + gap + bw_cancel + gap + bw_ok + pad;
-        let mw = needed.min(self.win_w);
-        let sel_left = self.origin_x + self.sel.x;
-        let sel_top = self.origin_y + self.sel.y;
-        let mx = clamp(sel_left, 0, self.win_w - mw);
+        let mw = needed.min(self.target_w);
+        let mx = clamp(self.sel.x, 0, self.target_w - mw);
         let gap_y = px(self.dpi, 8.0);
-        let below = sel_top + self.sel.height + gap_y;
-        let my = if below + self.menu_h <= self.work.bottom {
+        let below = self.sel.y + self.sel.height + gap_y;
+        let screen_bottom = self.win_y + below + self.menu_h;
+        let my = if screen_bottom <= self.work.bottom {
             below
         } else {
             clamp(
-                sel_top - gap_y - self.menu_h,
-                self.work.top,
-                self.win_h - self.menu_h,
+                self.sel.y - gap_y - self.menu_h,
+                0,
+                self.target_h - self.menu_h,
             )
         };
         let rect = RECT {
@@ -385,54 +380,39 @@ impl State {
         buf.fill(0);
 
         // 目标客户区：alpha=1（几乎完全透明，但能被鼠标命中；屏幕上的真实窗口内容直接透出来）。
-        let ox = self.origin_x;
-        let oy = self.origin_y;
-        for y in 0..self.target_h {
-            let sy = oy + y;
-            if sy < 0 || sy >= h {
-                continue;
-            }
-            for x in 0..self.target_w {
-                let sx = ox + x;
-                if sx < 0 || sx >= w {
-                    continue;
-                }
-                let i = ((sy as usize * w as usize) + sx as usize) * 4;
-                buf[i + 3] = 1;
-            }
+        let target_pixels = (self.target_w as usize).saturating_mul(self.target_h as usize);
+        for i in 0..target_pixels {
+            buf[i * 4 + 3] = 1;
         }
+        // 额外底部区域（菜单可能伸到窗口下方）保持全透明，只让菜单本身接收鼠标。
 
-        // 选区边框（2px）。选区坐标是目标客户区坐标，绘制时要加上目标客户区原点。
+        // 选区边框（2px）
         let s = self.sel;
-        let left = ox + s.x;
-        let top = oy + s.y;
-        let right = left + s.width;
-        let bottom = top + s.height;
         let t = px(self.dpi, 2.0).max(1);
         for r in [
             RECT {
-                left,
-                top,
-                right,
-                bottom: top + t,
+                left: s.x,
+                top: s.y,
+                right: s.x + s.width,
+                bottom: s.y + t,
             },
             RECT {
-                left,
-                top: bottom - t,
-                right,
-                bottom,
+                left: s.x,
+                top: s.y + s.height - t,
+                right: s.x + s.width,
+                bottom: s.y + s.height,
             },
             RECT {
-                left,
-                top,
-                right: left + t,
-                bottom,
+                left: s.x,
+                top: s.y,
+                right: s.x + t,
+                bottom: s.y + s.height,
             },
             RECT {
-                left: right - t,
-                top,
-                right,
-                bottom,
+                left: s.x + s.width - t,
+                top: s.y,
+                right: s.x + s.width,
+                bottom: s.y + s.height,
             },
         ] {
             fill_rect(buf, w, h, r, GREEN, 255);
@@ -441,8 +421,6 @@ impl State {
         // 8 个手柄
         let hs = px(self.dpi, 5.0).max(3);
         for (hx, hy) in self.sel_corners() {
-            let hx = hx + ox;
-            let hy = hy + oy;
             fill_rect(
                 buf,
                 w,
@@ -612,24 +590,22 @@ unsafe extern "system" fn region_wndproc(
                     st.redraw(hwnd);
                     return 0;
                 }
-                let lx = x - st.origin_x;
-                let ly = y - st.origin_y;
-                if lx >= 0 && lx < st.target_w && ly >= 0 && ly < st.target_h {
+                if x >= 0 && x < st.target_w && y >= 0 && y < st.target_h {
                     SetCapture(hwnd);
-                    let flags = st.edge_flags(lx, ly);
+                    let flags = st.edge_flags(x, y);
                     if flags != 0 {
                         st.drag = Some(Drag::Resize { flags });
-                    } else if lx >= st.sel.x
-                        && lx < st.sel.x + st.sel.width
-                        && ly >= st.sel.y
-                        && ly < st.sel.y + st.sel.height
+                    } else if x >= st.sel.x
+                        && x < st.sel.x + st.sel.width
+                        && y >= st.sel.y
+                        && y < st.sel.y + st.sel.height
                     {
                         st.drag = Some(Drag::Move {
-                            off_x: lx - st.sel.x,
-                            off_y: ly - st.sel.y,
+                            off_x: x - st.sel.x,
+                            off_y: y - st.sel.y,
                         });
                     } else {
-                        st.drag = Some(Drag::New { ax: lx, ay: ly });
+                        st.drag = Some(Drag::New { ax: x, ay: y });
                     }
                 }
             }
@@ -642,7 +618,7 @@ unsafe extern "system" fn region_wndproc(
                 if st.drag.is_some() {
                     let x = (lparam & 0xffff) as i16 as i32;
                     let y = ((lparam >> 16) & 0xffff) as i16 as i32;
-                    st.apply_drag(x - st.origin_x, y - st.origin_y);
+                    st.apply_drag(x, y);
                     st.redraw(hwnd);
                 }
             }
@@ -716,30 +692,17 @@ pub fn choose_region(
         return None;
     }
     let dpi = win::dpi_of(target.hwnd).max(96) as f64 / 96.0;
+    let gap = px(dpi, 8.0);
     let menu_h = px(dpi, 36.0);
+    let work = win::monitor_work_area(target.hwnd);
     let client_rc = win::client_screen_rect(target.hwnd);
-    // 浮层铺满整个虚拟桌面，用“屏幕坐标 - 虚拟桌面原点”绘制选区。
-    // 这样不再依赖浮动窗口自身的位置（窗口定位/DPI 虚拟化一旦有偏差，
-    // 会出现“录制坐标正确、显示边框偏移”的问题）。
-    let desk = win::virtual_screen_rect();
-    let win_x = desk.left;
-    let win_y = desk.top;
-    let win_w = (desk.right - desk.left).max(1);
-    let win_h = (desk.bottom - desk.top).max(1);
-    let origin_x = client_rc.left - win_x;
-    let origin_y = client_rc.top - win_y;
-    let work_screen = win::monitor_work_area(target.hwnd);
-    let work = RECT {
-        left: work_screen.left - win_x,
-        top: work_screen.top - win_y,
-        right: work_screen.right - win_x,
-        bottom: work_screen.bottom - win_y,
-    };
 
     let auto_sel = match auto_frame {
         Some(frame) => to_target_rect(auto_region(frame), frame.width, frame.height, tw, th),
         None => full_target(tw, th),
     };
+    let win_w = tw;
+    let win_h = th.saturating_add(gap).saturating_add(menu_h);
 
     let mem_dc = unsafe { CreateCompatibleDC(null_mut()) };
     if mem_dc.is_null() {
@@ -779,12 +742,10 @@ pub fn choose_region(
     let state = Box::new(State {
         target_w: tw,
         target_h: th,
-        origin_x,
-        origin_y,
         sel: auto_sel,
         auto_sel,
-        win_x,
-        win_y,
+        win_x: client_rc.left,
+        win_y: client_rc.top,
         win_w,
         win_h,
         work,
@@ -808,8 +769,8 @@ pub fn choose_region(
             c.as_ptr(),
             title.as_ptr(),
             WS_POPUP,
-            win_x,
-            win_y,
+            client_rc.left,
+            client_rc.top,
             win_w,
             win_h,
             null_mut(),
@@ -822,14 +783,10 @@ pub fn choose_region(
             return None;
         }
         logline!(
-            "[region] overlay hwnd=0x{:X} target={}x{} client_screen=({},{}) origin=({},{}) auto=({},{},{},{})",
+            "[region] overlay hwnd=0x{:X} target={}x{} auto=({},{},{},{})",
             hwnd as isize,
             tw,
             th,
-            client_rc.left,
-            client_rc.top,
-            origin_x,
-            origin_y,
             auto_sel.x,
             auto_sel.y,
             auto_sel.width,

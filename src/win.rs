@@ -483,17 +483,6 @@ fn virtual_screen() -> (i32, i32, i32, i32) {
     }
 }
 
-/// 整个虚拟桌面的矩形（多显示器时覆盖所有屏幕）。
-pub fn virtual_screen_rect() -> RECT {
-    let (x, y, w, h) = virtual_screen();
-    RECT {
-        left: x,
-        top: y,
-        right: x + w.max(1),
-        bottom: y + h.max(1),
-    }
-}
-
 pub fn pick_hint_create(text: &str) -> HWND {
     HINT_REG.call_once(|| unsafe {
         let c = wide(HINT_CLASS);
