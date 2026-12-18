@@ -261,6 +261,8 @@ struct App {
     preview_size: (i32, i32),
     /// 预览抓帧是否因"主窗口不可见"而暂停（对应的 DWM 缩略图已关掉合成）
     preview_hidden: bool,
+    /// 收到停止请求后是否已把最小化的主窗口恢复并置前，避免每轮定时器重复抢焦点。
+    stop_restored: bool,
 }
 
 /// 有界等待，但不消费 JoinHandle，超时后调用方仍可保留它。
@@ -733,6 +735,7 @@ impl App {
             preview_err: None,
             preview_size: (0, 0),
             preview_hidden: false,
+            stop_restored: false,
         }
     }
 
@@ -1363,6 +1366,7 @@ impl App {
         };
         // 消耗掉录制开始前可能按住的 Esc，避免刚点开始就被误判为停止。
         let _ = win::escape_pressed_once();
+        self.stop_restored = false;
         let shared = Shared::new();
         let worker = recorder::spawn(cfg, shared.clone());
         self.shared = Some(shared.clone());
@@ -1401,6 +1405,7 @@ impl App {
         if let Some(w) = self.worker.take() {
             if !wait_handle(&w, std::time::Duration::from_secs(5)) {
                 self.worker = Some(w);
+                self.stop_restored = true;
                 ShowWindow(self.hwnd, SW_RESTORE);
                 SetForegroundWindow(self.hwnd);
                 let text = win::wide(lang::s(lang::K::ThreadTimeout));
@@ -1719,7 +1724,8 @@ impl App {
                 shared.request_stop();
             }
             // 用户一点"停止"就立刻把窗口叫回来，不等录制线程收尾、更不等合成
-            if shared.phase().is_running() && shared.stop_requested() {
+            if shared.phase().is_running() && shared.stop_requested() && !self.stop_restored {
+                self.stop_restored = true;
                 ShowWindow(self.hwnd, SW_RESTORE);
                 SetForegroundWindow(self.hwnd);
             }
@@ -1819,6 +1825,7 @@ impl App {
                 if let Some(worker) = &self.preview_worker {
                     worker.request_frame();
                 }
+                let mut drop_dead_worker = false;
                 if let Some(result) = self.preview_worker.as_ref().and_then(|w| w.try_take()) {
                     match result {
                         Ok(raw) => {
@@ -1865,8 +1872,20 @@ impl App {
                                 logline!("[preview] 抓帧失败：{e}");
                                 self.preview_err = Some((e, now));
                             }
+                            // 抓帧线程已退出（例如首次抓帧失败）时丢弃句柄，
+                            // 避免之后每轮定时器都收到断线错误并反复记日志。
+                            if self
+                                .preview_worker
+                                .as_ref()
+                                .is_some_and(|w| w.is_finished())
+                            {
+                                drop_dead_worker = true;
+                            }
                         }
                     }
+                }
+                if drop_dead_worker {
+                    self.preview_worker = None;
                 }
             }
         }
@@ -1876,6 +1895,10 @@ impl App {
     /// 合成中整窗盖一层进度遮罩）。此前这三样一直可见，是明显的可用性问题。
     unsafe fn ui_set_idle(&mut self) {
         windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(self.hwnd, 1);
+        // 录制线程收尾超时路径会单独禁用【开始录制】/【选择画布窗口】，
+        // 恢复待机时必须把子控件自身也重新启用（启用父窗口不会清掉子窗口的禁用状态）。
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(self.ctl.btn_record, 1);
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(self.ctl.btn_pick, 1);
         ShowWindow(self.ctl.btn_record, SW_SHOW);
         ShowWindow(self.ctl.progress, 0);
         ShowWindow(self.ctl.btn_cancel, 0);

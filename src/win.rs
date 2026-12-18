@@ -1099,6 +1099,8 @@ static INSTANCE_MUTEX: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
 /// 尝试取得单实例锁：`true` = 本进程是唯一实例；`false` = 已有实例在跑。
 pub fn single_instance_acquire() -> bool {
     let name = wide("Local\\CanLapse.SingleInstance");
+    // 先清空 LastError；否则之前其他 Win32/文件操作残留的 183 可能被误判为“已有实例”。
+    unsafe { windows_sys::Win32::Foundation::SetLastError(0) };
     let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if h.is_null() {
         // 创建失败（权限/资源极少见）时不要让用户完全打不开程序，放行并记日志

@@ -256,7 +256,8 @@ pub struct ThumbnailCapture {
     target: HWND,
     host: HWND,
     thumb: isize,
-    dib: Dib,
+    /// 仅 DWM 宿主路径使用的输出 DIB；直接抓取路径不需要它，避免白占一份全尺寸内存。
+    dib: Option<Dib>,
     /// 直接抓取且需要缩放时，复用的源尺寸 DIB；避免预览每帧重建大位图。
     direct_dib: Option<Dib>,
     /// 裁剪矩形 `(x, y, w, h)`，相对 root 的客户区原点
@@ -341,7 +342,11 @@ impl ThumbnailCapture {
         validate_size(out.0, out.1)?;
         unsafe {
             // 先建 DIB 再建宿主：如果 DIB 失败，不会留下已注册的 DWM 缩略图和宿主窗口。
-            let dib = Dib::new(out.0, out.1)?;
+            let dib = if direct_source {
+                None
+            } else {
+                Some(Dib::new(out.0, out.1)?)
+            };
             let (host, thumb) = if direct_source {
                 (null_mut(), 0)
             } else {
@@ -518,9 +523,13 @@ impl ThumbnailCapture {
         let out_changed = out != self.out;
         let crop_changed = crop != self.crop;
         if size_changed || out_changed {
-            unsafe {
-                let new_dib = Dib::new(out.0, out.1)?;
-                if !self.direct_source {
+            if self.direct_source {
+                // 直接抓取按当前客户区重新抓完整窗口再裁剪/缩放，不需要输出 DIB。
+                self.out = out;
+                self.direct_dib = None;
+            } else {
+                unsafe {
+                    let new_dib = Dib::new(out.0, out.1)?;
                     win::pump();
                     if self.thumb != 0 {
                         DwmUnregisterThumbnail(self.thumb);
@@ -533,11 +542,8 @@ impl ThumbnailCapture {
                     let (host, thumb) = Self::create_host_and_register(self.root, crop, out)?;
                     self.host = host;
                     self.thumb = thumb;
-                }
-                self.out = out;
-                self.dib = new_dib;
-                if self.direct_source {
-                    self.direct_dib = None;
+                    self.out = out;
+                    self.dib = Some(new_dib);
                 }
             }
         }
@@ -601,13 +607,20 @@ impl ThumbnailCapture {
         // 让宿主窗口处理掉待处理消息，保持它"活着"
         win::pump();
 
-        let ok = unsafe { PrintWindow(self.host, self.dib.dc, PW_RENDERFULLCONTENT_FLAG) };
+        let dc = match self.dib.as_ref() {
+            Some(dib) => dib.dc,
+            None => return Err("DWM 抓帧缓冲未初始化".into()),
+        };
+        let ok = unsafe { PrintWindow(self.host, dc, PW_RENDERFULLCONTENT_FLAG) };
         if ok == 0 {
             self.switch_to_direct();
             return self.grab_into(frame);
         }
         let (w, h) = self.out;
-        let pixels = self.dib.pixels();
+        let pixels = match self.dib.as_ref() {
+            Some(dib) => dib.pixels(),
+            None => return Err("DWM 抓帧缓冲未初始化".into()),
+        };
         if frame.width != w || frame.height != h || frame.bgra.len() != pixels.len() {
             *frame = Frame::new(w, h, pixels.to_vec());
         } else {
@@ -650,13 +663,20 @@ impl ThumbnailCapture {
         frame: &mut Frame,
     ) -> Result<bool, String> {
         win::pump();
-        let ok = unsafe { PrintWindow(self.host, self.dib.dc, PW_RENDERFULLCONTENT_FLAG) };
+        let dc = match self.dib.as_ref() {
+            Some(dib) => dib.dc,
+            None => return Err("DWM 抓帧缓冲未初始化".into()),
+        };
+        let ok = unsafe { PrintWindow(self.host, dc, PW_RENDERFULLCONTENT_FLAG) };
         if ok == 0 {
             self.switch_to_direct();
             return self.grab_if_changed(prev, threshold, frame);
         }
         let (w, h) = self.out;
-        let pixels = self.dib.pixels();
+        let pixels = match self.dib.as_ref() {
+            Some(dib) => dib.pixels(),
+            None => return Err("DWM 抓帧缓冲未初始化".into()),
+        };
         if prev.width == w && prev.height == h && !prev.changed_enough_bytes(pixels, threshold) {
             return Ok(false);
         }
@@ -707,6 +727,8 @@ impl ThumbnailCapture {
         }
         self.direct_source = true;
         self.direct_dib = None;
+        // 直接抓取路径不再使用 DWM 宿主输出 DIB，释放全尺寸内存。
+        self.dib = None;
         logline!(
             "[capture] DWM 宿主抓帧失败，切换为直接抓取源窗口 target=0x{:X}",
             self.target as isize

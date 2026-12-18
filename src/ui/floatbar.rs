@@ -482,6 +482,8 @@ unsafe fn bar_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                 SetCapture(hwnd);
             } else {
                 PRESSED.store(idx, Ordering::Relaxed);
+                // 捕获鼠标，保证拖出条子外再松开也能收到 WM_LBUTTONUP 并清掉按下态。
+                SetCapture(hwnd);
                 invalidate(hwnd);
             }
             0
@@ -493,6 +495,9 @@ unsafe fn bar_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             }
             let idx = hit_button(x, y);
             let pressed = PRESSED.swap(NONE, Ordering::Relaxed);
+            if pressed != NONE {
+                ReleaseCapture();
+            }
             invalidate(hwnd);
             if idx != NONE && idx == pressed {
                 if let Ok(guard) = BAR_SHARED.lock() {
@@ -511,11 +516,10 @@ unsafe fn bar_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             0
         }
         // 拖动/按钮按下期间被 Alt+Tab 等抢走鼠标捕获时，必须清掉状态，
-        // 否则鼠标回到条子上会继续“粘着”拖动。
+        // 否则鼠标回到条子上会继续“粘着”拖动。捕获已经丢失，不能再调 ReleaseCapture。
         0x0215 => {
             DRAGGING.store(false, Ordering::Relaxed);
             PRESSED.store(NONE, Ordering::Relaxed);
-            ReleaseCapture();
             invalidate(hwnd);
             0
         }

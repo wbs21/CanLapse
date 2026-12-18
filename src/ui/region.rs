@@ -640,6 +640,14 @@ unsafe extern "system" fn region_wndproc(
             }
             0
         }
+        // Alt+Tab 等导致鼠标捕获丢失：必须结束当前拖动，否则之后鼠标划过会继续改选区。
+        0x0215 => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
+            if !ptr.is_null() {
+                (*ptr).drag = None;
+            }
+            0
+        }
         WM_KEYDOWN => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
             if !ptr.is_null() {

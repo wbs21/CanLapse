@@ -25,6 +25,9 @@ pub(super) struct PreviewWorker {
     rx: Receiver<Result<Frame, String>>,
     handle: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
+    /// 目标缩略图当前是否应可见（主窗最小化时暂停）。用原子量兜底，
+    /// 避免队列满时 SetVisible 命令被 try_send 丢掉导致恢复后永远抓不到画面。
+    visible: Arc<AtomicBool>,
 }
 
 impl PreviewWorker {
@@ -33,6 +36,8 @@ impl PreviewWorker {
         let (frame_tx, frame_rx) = sync_channel::<Result<Frame, String>>(1);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_worker = stop.clone();
+        let visible = Arc::new(AtomicBool::new(true));
+        let visible_worker = visible.clone();
         let target_raw = target as isize;
         let handle = std::thread::spawn(move || {
             unsafe {
@@ -66,6 +71,7 @@ impl PreviewWorker {
             }
             let mut previous = Some(initial);
             let mut next = Frame::new(0, 0, Vec::new());
+            let mut cap_visible = true;
             while let Ok(cmd) = cmd_rx.recv() {
                 // Drop 时命令队列可能塞满 Grab，Stop 无法入队；stop 标志保证
                 // 当前抓帧一结束就退出，不再处理后面排队的抓帧。
@@ -75,10 +81,22 @@ impl PreviewWorker {
                 match cmd {
                     PreviewCmd::SetVisible(visible) => {
                         let _ = cap.set_visible(visible);
+                        cap_visible = visible;
                     }
                     PreviewCmd::Grab => {
                         if stop_worker.load(Ordering::SeqCst) {
                             break;
+                        }
+                        // 主窗不可见时丢弃排队的抓帧请求，避免 DWM 继续合成/占用 CPU。
+                        if !visible_worker.load(Ordering::SeqCst) {
+                            continue;
+                        }
+                        if !cap_visible {
+                            if let Err(e) = cap.set_visible(true) {
+                                send_latest_preview(&frame_tx, Err(e));
+                                continue;
+                            }
+                            cap_visible = true;
                         }
                         if let Err(e) = cap.sync_source_size() {
                             send_latest_preview(&frame_tx, Err(e));
@@ -111,6 +129,7 @@ impl PreviewWorker {
             rx: frame_rx,
             handle: Some(handle),
             stop,
+            visible,
         }
     }
 
@@ -119,7 +138,12 @@ impl PreviewWorker {
     }
 
     pub(super) fn set_visible(&self, visible: bool) {
+        self.visible.store(visible, Ordering::SeqCst);
         let _ = self.tx.try_send(PreviewCmd::SetVisible(visible));
+    }
+
+    pub(super) fn is_finished(&self) -> bool {
+        self.handle.as_ref().map_or(true, |h| h.is_finished())
     }
 
     pub(super) fn try_take(&self) -> Option<Result<Frame, String>> {

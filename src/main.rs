@@ -136,7 +136,7 @@ fn help() {
   --pick               鼠标拾取
 
 录制选项:
-  --out DIR            缓存根目录（默认 %LOCALAPPDATA%\CanLapse\cache，或环境变量 CANLAPSE_CACHE）
+  --out DIR            缓存根目录（默认 <exe 目录>\cache，不可写时回退 %LOCALAPPDATA%\CanLapse\cache；环境变量 CANLAPSE_CACHE 优先）
   --name NAME          会话名（默认取目标进程名），目录名形如 2026-02-14_13-20-51_NAME
   --fps N              帧密度 1~8（默认 2）
   --threshold F        像素差异阈值 0.00~0.05（默认 0.01）
