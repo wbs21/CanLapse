@@ -25,7 +25,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmIsCompositionEnabled, DwmRegisterThumbnail, DwmUnregisterThumbnail,
     DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY,
-    DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
+    DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE, DWM_TNP_VISIBLE,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
@@ -328,7 +328,7 @@ impl ThumbnailCapture {
             return Err("桌面合成（DWM）未开启，无法使用缩略图抓帧".into());
         }
         let root = win::root_of(target);
-        let crop = win::crop_rect_in_root(target, root)
+        let crop = win::client_rect_in_root_window(target, root)
             .ok_or_else(|| "无法计算目标窗口在顶层窗口中的位置".to_string())?;
         if crop.2 <= 0
             || crop.3 <= 0
@@ -435,10 +435,11 @@ impl ThumbnailCapture {
             dwFlags: DWM_TNP_RECTDESTINATION
                 | DWM_TNP_RECTSOURCE
                 | DWM_TNP_OPACITY
-                | DWM_TNP_VISIBLE
-                | DWM_TNP_SOURCECLIENTAREAONLY,
+                | DWM_TNP_VISIBLE,
             // 目标矩形 = 宿主客户区（可能小于源矩形 => DWM 负责缩放）；
-            // 源矩形 = 目标窗口在**源客户区坐标系**里的位置。
+            // 源矩形 = 目标客户区在**源窗口（含非客户区）坐标系**里的位置。
+            // 不用 DWM_TNP_SOURCECLIENTAREAONLY：该标志在部分环境/窗口上不可靠，
+            // 仍可能把标题栏带进缩略图；直接用窗口坐标 + 客户区矩形最稳。
             rcDestination: RECT {
                 left: 0,
                 top: 0,
@@ -453,7 +454,7 @@ impl ThumbnailCapture {
             },
             opacity: 255,
             fVisible: 1,
-            fSourceClientAreaOnly: 1,
+            fSourceClientAreaOnly: 0,
         };
         let hr = DwmUpdateThumbnailProperties(self.thumb, &props);
         if hr != 0 {
@@ -503,7 +504,7 @@ impl ThumbnailCapture {
         if !self.source_alive() {
             return Err("目标窗口已关闭".into());
         }
-        let crop = win::crop_rect_in_root(self.target, self.root)
+        let crop = win::client_rect_in_root_window(self.target, self.root)
             .ok_or_else(|| "无法计算目标窗口位置".to_string())?;
         if crop.2 <= 0
             || crop.3 <= 0

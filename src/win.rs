@@ -1191,6 +1191,22 @@ pub fn root_of(hwnd: HWND) -> HWND {
     }
 }
 
+/// 计算 `child` 的**客户区**在 `root` **窗口（含非客户区）坐标系**里的矩形。
+///
+/// DWM 缩略图默认以窗口原点为源坐标原点（不含 `DWM_TNP_SOURCECLIENTAREAONLY`）；
+/// 用这个矩形作为 `rcSource` 可以稳定地只取客户区，不依赖该标志是否被系统/驱动
+/// 正确实现，也不会把标题栏带进捕获帧。
+pub fn client_rect_in_root_window(child: HWND, root: HWND) -> Option<(i32, i32, i32, i32)> {
+    let cs = client_screen_rect(child);
+    let rw = window_rect(root);
+    let w = cs.right - cs.left;
+    let h = cs.bottom - cs.top;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    Some((cs.left - rw.left, cs.top - rw.top, w, h))
+}
+
 /// 计算 `child` 的**客户区**在 `root` 客户区坐标系里的矩形 `(x, y, w, h)`。
 ///
 /// 抓"画布子窗口"的做法就是：对 `root` 注册缩略图，把这个矩形当作 `rcSource`，
