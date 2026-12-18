@@ -158,6 +158,8 @@ pub fn line(msg: &str) {
             }
         }
         let _ = w.write_all(text.as_bytes());
+        // 写完立即 flush：卡死/崩溃时最后一条日志（比如卡在哪个阶段）才不会丢在 BufWriter 里。
+        let _ = w.flush();
     }
 }
 

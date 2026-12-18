@@ -34,10 +34,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
     EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow,
     GetParent, GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, PeekMessageW, RegisterClassW, SetLayeredWindowAttributes,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WindowFromPoint, GA_ROOT,
-    MSG, PM_REMOVE, SW_HIDE, SW_SHOWNOACTIVATE, WM_LBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN,
-    WNDCLASSW, WS_POPUP,
+    IsWindow, IsWindowVisible, PeekMessageW, RegisterClassW, SendMessageTimeoutW,
+    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    WindowFromPoint, GA_ROOT, MSG, PM_REMOVE, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_GETTEXT, WM_LBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WNDCLASSW, WS_POPUP,
 };
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -124,13 +124,40 @@ pub fn process_name(pid: u32) -> String {
     }
 }
 
+/// 取窗口标题。
+///
+/// 顶层窗口的标题在 USER32 里有缓存，`GetWindowTextW` 不会等目标线程；
+/// 但子窗口（尤其是跨进程的自定义控件）会同步发 `WM_GETTEXT`。如果 SAI2 当时
+/// 正在重绘/拖拽或消息循环卡住，UI 线程会被无限期阻塞。这里对子窗口改用
+/// `SendMessageTimeoutW`，超时直接返回空标题，宁可少一个诊断字段也不能卡界面。
 pub fn window_title(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
-    let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-    if n <= 0 {
+    let is_top_level = unsafe { GetParent(hwnd).is_null() };
+    let n = if is_top_level {
+        unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize
+    } else {
+        let mut result: usize = 0;
+        let ok = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_GETTEXT,
+                buf.len(),
+                buf.as_mut_ptr() as LPARAM,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                50,
+                &mut result,
+            )
+        };
+        if ok == 0 {
+            0
+        } else {
+            result.min(buf.len().saturating_sub(1))
+        }
+    };
+    if n == 0 {
         return String::new();
     }
-    String::from_utf16_lossy(&buf[..n as usize])
+    String::from_utf16_lossy(&buf[..n])
 }
 
 pub fn class_name(hwnd: HWND) -> String {
@@ -156,6 +183,31 @@ pub fn describe(hwnd: HWND) -> WindowInfo {
             class_name: class_name(hwnd),
             pid,
             process: process_name(pid),
+            rect,
+            client,
+            minimized: IsIconic(hwnd) != 0,
+        }
+    }
+}
+
+/// 只取几何/类名，不取标题和进程名。
+///
+/// 用于 `list_child_windows` 的批量枚举：导航器探测只需要尺寸和类名，
+/// 没必要为每个后代窗口发 WM_GETTEXT / OpenProcess（跨进程调用会阻塞）。
+fn describe_light(hwnd: HWND) -> WindowInfo {
+    unsafe {
+        let mut rect: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut rect);
+        let mut client: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut client);
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        WindowInfo {
+            hwnd,
+            title: String::new(),
+            class_name: class_name(hwnd),
+            pid,
+            process: String::new(),
             rect,
             client,
             minimized: IsIconic(hwnd) != 0,
@@ -215,10 +267,12 @@ pub fn list_child_windows(root: HWND) -> Vec<WindowInfo> {
             &mut handles as *mut Vec<HWND> as LPARAM,
         );
     }
+    // 这里只做导航器候选筛选（尺寸/类名），不取标题/进程名：
+    // 对每个后代窗口同步发 WM_GETTEXT 可能在 SAI2 忙时把 UI 线程挂死。
     let mut out: Vec<WindowInfo> = handles
         .into_iter()
-        .map(describe)
-        .filter(|w| !w.title.is_empty() || !w.class_name.is_empty())
+        .map(describe_light)
+        .filter(|w| !w.class_name.is_empty())
         .collect();
     out.sort_by_key(|w| {
         let (cw, ch) = w.client_size();
