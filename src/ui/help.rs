@@ -14,11 +14,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, LoadCursorW, RegisterClassW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    CREATESTRUCTW, GWLP_USERDATA, IDC_ARROW, MSG, SWP_NOZORDER, SW_SHOW, WM_CLOSE, WM_COMMAND,
-    WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_NCCREATE, WM_PAINT,
-    WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    GetParent, GetWindowLongPtrW, GetWindowRect, LoadCursorW, PostMessageW, RegisterClassW,
+    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, CREATESTRUCTW, GWLP_USERDATA, IDC_ARROW, MSG, SWP_NOZORDER, SW_SHOW,
+    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_NCCREATE, WM_PAINT, WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::lang;
@@ -106,8 +107,21 @@ unsafe extern "system" fn edit_subclass(
 ) -> LRESULT {
     if msg == WM_MOUSEWHEEL {
         let delta = (((wparam >> 16) & 0xffff) as u16 as i16) as i32;
-        let lines = -(delta / 120 * 3);
+        // 精确触控板/高分辨率滚轮可能不足 120；按方向至少滚 3 行，不能算成 0。
+        let steps = if delta.abs() >= 120 {
+            delta / 120
+        } else {
+            delta.signum()
+        };
+        let lines = -steps * 3;
         SendMessageW(hwnd, EM_LINESCROLL, 0, lines as isize);
+        return 0;
+    }
+    if msg == WM_KEYDOWN && wparam as u16 == VK_ESCAPE {
+        let parent = GetParent(hwnd);
+        if !parent.is_null() {
+            let _ = PostMessageW(parent, WM_CLOSE, 0, 0);
+        }
         return 0;
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
