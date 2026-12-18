@@ -8,7 +8,9 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, InvalidateRect, HBRUSH, PAINTSTRUCT,
 };
+use windows_sys::Win32::UI::Controls::ShowScrollBar;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, GetWindowRect, LoadCursorW, RegisterClassW, SendMessageW,
@@ -35,6 +37,9 @@ const WS_VSCROLL: u32 = 0x0020;
 const BS_DEFPUSHBUTTON: u32 = 0x0001;
 const VK_ESCAPE: u16 = 0x1B;
 const WM_SETICON: u32 = 0x0080;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const EM_LINESCROLL: u32 = 0x00B6;
+const EDIT_SUBCLASS_ID: usize = 1;
 
 static REG: Once = Once::new();
 
@@ -78,6 +83,23 @@ unsafe fn layout(hwnd: HWND, st: &State) {
     InvalidateRect(hwnd, null(), 1);
 }
 
+unsafe extern "system" fn edit_subclass(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _refdata: usize,
+) -> LRESULT {
+    if msg == WM_MOUSEWHEEL {
+        let delta = (((wparam >> 16) & 0xffff) as u16 as i16) as i32;
+        let lines = -(delta / 120 * 3);
+        SendMessageW(hwnd, EM_LINESCROLL, 0, lines as isize);
+        return 0;
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
 unsafe extern "system" fn help_wndproc(
     hwnd: HWND,
     msg: u32,
@@ -89,7 +111,9 @@ unsafe extern "system" fn help_wndproc(
             let cs = lparam as *const CREATESTRUCTW;
             let ptr = (*cs).lpCreateParams as *mut State;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
-            1
+            // 必须继续交给 DefWindowProc：窗口标题/图标等默认处理在这里完成，
+            // 直接 return 1 会导致标题栏标题为空。
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_CREATE => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
@@ -141,6 +165,10 @@ unsafe extern "system" fn help_wndproc(
                 }
                 if !st.close.is_null() {
                     super::theme::decorate(st.close, super::theme::Role::Ghost);
+                }
+                if !st.edit.is_null() {
+                    SetWindowSubclass(st.edit, Some(edit_subclass), EDIT_SUBCLASS_ID, 0);
+                    ShowScrollBar(st.edit, 1, 1); // SB_VERT
                 }
                 let _ = EnableWindow(st.owner, 0);
                 layout(hwnd, st);
