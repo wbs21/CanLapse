@@ -633,6 +633,9 @@ pub fn create(shared: Arc<Shared>, target: Option<HWND>) -> Option<HWND> {
             std::ptr::null(),
         );
         if hwnd.is_null() {
+            if let Ok(mut g) = BAR_SHARED.lock() {
+                *g = None;
+            }
             return None;
         }
         polish_frame(hwnd);

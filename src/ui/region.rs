@@ -745,7 +745,7 @@ pub fn choose_region(
     }
     let old_bmp = unsafe { SelectObject(mem_dc, bmp as _) };
 
-    let state = Box::new(State {
+    let mut state = Box::new(State {
         target_w: tw,
         target_h: th,
         sel: auto_sel,
@@ -764,6 +764,10 @@ pub fn choose_region(
         old_bmp,
         bits: bits as *mut u8,
     });
+    // 自动识别结果（由缩放预览映射回目标坐标）也可能小于最小选区；
+    // 直接点确定会触发录制端退回整窗，必须在这里先规范化。
+    state.set_sel(state.auto_sel);
+    state.auto_sel = state.sel;
     let state_ptr = Box::into_raw(state);
 
     unsafe {

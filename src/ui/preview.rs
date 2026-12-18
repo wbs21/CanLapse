@@ -3,7 +3,9 @@
 //! 构造后立即返回，首帧和后续帧都通过 `try_take()` 异步交给 UI 定时器；
 //! UI 线程永远不等待 `PrintWindow`，避免目标窗口忙时把主界面卡住。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use windows_sys::Win32::Foundation::HWND;
@@ -22,12 +24,15 @@ pub(super) struct PreviewWorker {
     tx: SyncSender<PreviewCmd>,
     rx: Receiver<Result<Frame, String>>,
     handle: Option<JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
 }
 
 impl PreviewWorker {
     pub(super) fn new(target: HWND, max_w: i32) -> Self {
         let (cmd_tx, cmd_rx) = sync_channel::<PreviewCmd>(4);
         let (frame_tx, frame_rx) = sync_channel::<Result<Frame, String>>(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_worker = stop.clone();
         let target_raw = target as isize;
         let handle = std::thread::spawn(move || {
             unsafe {
@@ -44,6 +49,9 @@ impl PreviewWorker {
                     return;
                 }
             };
+            if stop_worker.load(Ordering::SeqCst) {
+                return;
+            }
             let initial = match cap.grab() {
                 Ok(frame) => frame,
                 Err(e) => {
@@ -51,17 +59,27 @@ impl PreviewWorker {
                     return;
                 }
             };
-            if !send_latest_preview(&frame_tx, Ok(initial.clone())) {
+            if stop_worker.load(Ordering::SeqCst)
+                || !send_latest_preview(&frame_tx, Ok(initial.clone()))
+            {
                 return;
             }
             let mut previous = Some(initial);
             let mut next = Frame::new(0, 0, Vec::new());
             while let Ok(cmd) = cmd_rx.recv() {
+                // Drop 时命令队列可能塞满 Grab，Stop 无法入队；stop 标志保证
+                // 当前抓帧一结束就退出，不再处理后面排队的抓帧。
+                if stop_worker.load(Ordering::SeqCst) {
+                    break;
+                }
                 match cmd {
                     PreviewCmd::SetVisible(visible) => {
                         let _ = cap.set_visible(visible);
                     }
                     PreviewCmd::Grab => {
+                        if stop_worker.load(Ordering::SeqCst) {
+                            break;
+                        }
                         if let Err(e) = cap.sync_source_size() {
                             send_latest_preview(&frame_tx, Err(e));
                             continue;
@@ -92,6 +110,7 @@ impl PreviewWorker {
             tx: cmd_tx,
             rx: frame_rx,
             handle: Some(handle),
+            stop,
         }
     }
 
@@ -121,6 +140,7 @@ fn send_latest_preview(
 
 impl Drop for PreviewWorker {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
         let _ = self.tx.try_send(PreviewCmd::Stop);
         if let Some(handle) = self.handle.take() {
             if !super::wait_handle(&handle, std::time::Duration::from_secs(2)) {

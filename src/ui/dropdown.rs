@@ -288,6 +288,15 @@ unsafe fn open_popup(field: HWND) {
     GetWindowRect(field, &mut wr);
     let w = wr.right - wr.left;
     let h = items.len() as i32 * ROW_H + 8;
+    // 下拉框靠近屏幕底部时向上翻转，避免列表伸出工作区导致下方选项点不到。
+    let work = win::monitor_work_area(field);
+    let mut x = wr.left;
+    let mut y = wr.bottom + 2;
+    if y + h > work.bottom && wr.top - h - 2 >= work.top {
+        y = wr.top - h - 2;
+    }
+    x = x.clamp(work.left, (work.right - w).max(work.left));
+    y = y.clamp(work.top, (work.bottom - h).max(work.top));
     let c = win::wide(POPUP_CLASS);
     let t = win::wide("");
     let popup = CreateWindowExW(
@@ -295,8 +304,8 @@ unsafe fn open_popup(field: HWND) {
         c.as_ptr(),
         t.as_ptr(),
         WS_POPUP,
-        wr.left,
-        wr.bottom + 2,
+        x,
+        y,
         w,
         h,
         std::ptr::null_mut(),

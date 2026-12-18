@@ -515,6 +515,7 @@ impl StreamWriter {
                 );
             }
             let mut failure: Option<String> = None;
+            let mut finished = false;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WriterCmd::Frame(frame) => {
@@ -555,6 +556,9 @@ impl StreamWriter {
                         ack,
                     } => {
                         let result = if let Some(error) = failure {
+                            // 即使编码中途失败也尽力冲刷 trailer / packet 索引，
+                            // 让已写入的分片尽量可恢复。
+                            let _ = encoder.finish();
                             let _ = session.finish(dropped, duration_ms, false);
                             Err(error)
                         } else {
@@ -563,9 +567,21 @@ impl StreamWriter {
                                 .and_then(|_| session.finish(dropped, duration_ms, completed))
                         };
                         let _ = ack.send(result);
+                        finished = true;
                         break;
                     }
                 }
+            }
+            if !finished {
+                // 发送端被异常丢弃（例如录制线程提前报错）而没有送 Finish：
+                // 仍然收尾当前编码器和会话元信息，避免留下没有 trailer 的文件。
+                logline!("[record] 流式线程未收到 Finish，改为按未完成会话收尾");
+                let _ = encoder.finish();
+                let _ = session.finish(
+                    shared_for_thread.dropped.load(Ordering::SeqCst),
+                    shared_for_thread.elapsed_ms.load(Ordering::SeqCst),
+                    false,
+                );
             }
         });
         Ok(Self {
@@ -678,12 +694,20 @@ impl Drop for StreamWriter {
     fn drop(&mut self) {
         if let Some(tx) = self.tx.take() {
             let (ack_tx, _) = sync_channel(1);
-            let _ = tx.try_send(WriterCmd::Finish {
-                dropped: self.shared.dropped.load(Ordering::SeqCst),
-                duration_ms: self.shared.elapsed_ms.load(Ordering::SeqCst),
-                completed: false,
-                ack: ack_tx,
-            });
+            // 队列可能正好满着（异常退出路径），try_send 会把 Finish 丢掉；
+            // 有界等待空位，确保编码线程能收到收尾命令。
+            if let Err(e) = send_finish_with_timeout(
+                &tx,
+                WriterCmd::Finish {
+                    dropped: self.shared.dropped.load(Ordering::SeqCst),
+                    duration_ms: self.shared.elapsed_ms.load(Ordering::SeqCst),
+                    completed: false,
+                    ack: ack_tx,
+                },
+                Duration::from_secs(5),
+            ) {
+                logline!("[record] 流式线程收尾命令发送失败：{e}");
+            }
         }
         join_writer_timeout(self.handle.take(), Duration::from_secs(5));
     }

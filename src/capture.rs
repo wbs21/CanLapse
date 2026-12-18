@@ -543,7 +543,16 @@ impl ThumbnailCapture {
         }
         self.crop = crop;
         if !self.direct_source && (crop_changed || size_changed || out_changed) {
-            unsafe { self.apply_properties()? };
+            if let Err(e) = unsafe { self.apply_properties() } {
+                // 属性更新失败后缩略图宿主会一直停在未配置状态；退回直接抓取，
+                // 避免后续每帧都抓到空白画面。下一次 sync 会按直接抓取模式继续。
+                logline!(
+                    "[capture] 更新缩略图属性失败，切换为直接抓取 target=0x{:X}: {e}",
+                    self.target as isize
+                );
+                self.switch_to_direct();
+                return Err(e);
+            }
         }
         Ok(size_changed)
     }

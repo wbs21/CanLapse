@@ -1024,6 +1024,10 @@ impl Remuxer {
             || journal.header.codec_id != AV_CODEC_ID_H264
             || journal.header.width < 2
             || journal.header.height < 2
+            || journal.header.width > crate::MAX_CAPTURE_DIM
+            || journal.header.height > crate::MAX_CAPTURE_DIM
+            || (journal.header.width as u64).saturating_mul(journal.header.height as u64)
+                > crate::MAX_CAPTURE_PIXELS
             || journal.header.time_base.num <= 0
             || journal.header.time_base.den <= 0
         {
@@ -1200,12 +1204,6 @@ pub fn remux_stream(
 ) -> Result<EncodeOutcome, String> {
     if !input.is_file() {
         return Err(format!("流式视频不存在: {}", input.display()));
-    }
-    if let Some(parent) = output.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("创建输出目录 {} 失败: {e}", parent.display()))?;
-        }
     }
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {

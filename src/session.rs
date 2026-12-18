@@ -84,15 +84,22 @@ impl Session {
     ) -> Result<Session, String> {
         let clean = win::sanitize_name(name);
         let stamp = win::stamp_folder(&win::local_now());
+        fs::create_dir_all(root)
+            .map_err(|e| format!("创建缓存根目录 {} 失败: {e}", root.display()))?;
         let mut dir = root.join(format!("{stamp}_{clean}"));
-        // 同一秒内重名时退让，不覆盖已有缓存
+        // 同一秒内重名时退让，不覆盖已有缓存。必须用原子 create_dir 而不是
+        // exists() + create_dir_all：两个并发录制实例可能选中同一目录。
         let mut n = 2;
-        while dir.exists() {
-            dir = root.join(format!("{stamp}_{clean}_{n}"));
-            n += 1;
+        loop {
+            match fs::create_dir(&dir) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    dir = root.join(format!("{stamp}_{clean}_{n}"));
+                    n += 1;
+                }
+                Err(e) => return Err(format!("创建缓存目录 {} 失败: {e}", dir.display())),
+            }
         }
-        fs::create_dir_all(&dir)
-            .map_err(|e| format!("创建缓存目录 {} 失败: {e}", dir.display()))?;
         let meta = SessionMeta {
             version: 1,
             name: clean,

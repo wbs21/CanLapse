@@ -118,10 +118,30 @@ unsafe extern "system" fn edit_subclass(
         return 0;
     }
     if msg == WM_KEYDOWN && wparam as u16 == VK_ESCAPE {
-        let parent = GetParent(hwnd);
-        if !parent.is_null() {
-            let _ = PostMessageW(parent, WM_CLOSE, 0, 0);
-        }
+        forward_escape(hwnd);
+        return 0;
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+/// 焦点在子控件（只读文本框或关闭按钮）上时，把 Esc 转成关闭父弹窗。
+unsafe fn forward_escape(hwnd: HWND) {
+    let parent = GetParent(hwnd);
+    if !parent.is_null() {
+        let _ = PostMessageW(parent, WM_CLOSE, 0, 0);
+    }
+}
+
+unsafe extern "system" fn close_subclass(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _refdata: usize,
+) -> LRESULT {
+    if msg == WM_KEYDOWN && wparam as u16 == VK_ESCAPE {
+        forward_escape(hwnd);
         return 0;
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -192,6 +212,7 @@ unsafe extern "system" fn help_wndproc(
                 }
                 if !st.close.is_null() {
                     super::theme::decorate(st.close, super::theme::Role::Ghost);
+                    SetWindowSubclass(st.close, Some(close_subclass), EDIT_SUBCLASS_ID + 1, 0);
                 }
                 if !st.edit.is_null() {
                     // 深色滚动条/无蓝色焦点边框（与主窗口的深色控件一致）。

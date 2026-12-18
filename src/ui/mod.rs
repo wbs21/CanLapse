@@ -323,7 +323,9 @@ impl App {
             return None;
         }
         let target = self.target.as_ref()?;
-        let (cw, ch) = target.client_size();
+        // 目标窗口在选中后可能被缩放；必须用当前客户区尺寸换算预览坐标，
+        // 否则裁剪区域会随窗口缩放而错位。
+        let (cw, ch) = win::client_size(target.hwnd);
         if cw <= 0 || ch <= 0 {
             return None;
         }
@@ -338,6 +340,7 @@ impl App {
 
     fn restore_preview_worker(&mut self) {
         self.preview_worker = None;
+        self.preview_hidden = false;
         let Some(target) = self.target.as_ref() else {
             return;
         };
@@ -566,8 +569,11 @@ unsafe extern "system" fn main_wndproc(
             0
         }
         WM_SIZE => {
-            if let Some(app) = app_mut(hwnd) {
-                app.relayout(false);
+            // SIZE_MINIMIZED(1)：最小化时客户区为 0，排版会把窗口改坏。
+            if wparam != 1 {
+                if let Some(app) = app_mut(hwnd) {
+                    app.relayout(false);
+                }
             }
             0
         }
@@ -976,6 +982,12 @@ impl App {
         dropdown::close_open();
         let mut cr: RECT = std::mem::zeroed();
         GetClientRect(self.hwnd, &mut cr);
+        let ch = cr.bottom - cr.top;
+        if cr.right - cr.left <= 0 || ch <= 0 {
+            // 最小化时客户区为 0；不能按 0 尺寸排版并反过来改窗口大小。
+            self.relayouting = false;
+            return;
+        }
         // 布局按**实际客户区**宽度算：MIN_W 是窗口最小宽度，不是客户区宽度，
         // 用 .max(MIN_W) 会把 330 宽的窗口按 320 客户区排，右边缘控件整体右移。
         let cw = (cr.right - cr.left).max(200);
@@ -994,7 +1006,6 @@ impl App {
         self.set_panel_visible();
 
         // 内容装不下就把窗口长高（规格给了最小尺寸，说明窗口可变）
-        let ch = cr.bottom - cr.top;
         if need > ch {
             let mut wr: RECT = std::mem::zeroed();
             windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut wr);
@@ -1880,6 +1891,7 @@ impl App {
         ShowWindow(self.ctl.btn_record, 0);
         ShowWindow(self.ctl.progress, 0);
         ShowWindow(self.ctl.btn_cancel, 0);
+        ShowWindow(self.ctl.btn_clean, 0);
         let t = win::wide(lang::s(lang::K::RecordingHint));
         SetWindowTextW(self.ctl.status, t.as_ptr());
     }
@@ -1920,8 +1932,9 @@ impl App {
                     bw as f64 / frame.width as f64,
                     bh as f64 / frame.height as f64,
                 );
-                let dw = (frame.width as f64 * scale) as i32;
-                let dh = (frame.height as f64 * scale) as i32;
+                // 极端宽高比下缩略图可能不足 1px；夹到 1px 才能正常绘制。
+                let dw = ((frame.width as f64 * scale) as i32).clamp(1, bw);
+                let dh = ((frame.height as f64 * scale) as i32).clamp(1, bh);
                 let dx = r.left + (bw - dw) / 2;
                 let dy = r.top + (bh - dh) / 2;
                 let bmi = BITMAPINFO {
@@ -2304,7 +2317,9 @@ pub fn run(initial_target: Option<isize>) -> i32 {
         logline!("[start] 窗口创建完成 {} ms", t_start.elapsed().as_millis());
         // 命令行预先指定目标（便于脚本化验证，也方便用户直接从命令行带目标启动）
         if let Some(h) = initial_target {
-            if let Some(app) = app_mut(hwnd) {
+            if !win::is_window_alive(h as HWND) {
+                logline!("[start] 命令行指定目标 0x{:X} 无效或已关闭，忽略", h);
+            } else if let Some(app) = app_mut(hwnd) {
                 app.target = Some(win::describe(h as HWND));
                 app.pick_state = PickState::Ok;
                 app.restore_preview_worker();
@@ -2600,13 +2615,17 @@ pub unsafe fn show_enc_dialog(
     let old = ENC_DLG_HWND.load(Ordering::SeqCst);
     if old != 0 {
         let old_hwnd = old as HWND;
-        let ptr = GetWindowLongPtrW(old_hwnd, GWLP_USERDATA) as *mut EncDlg;
-        if !ptr.is_null() && (*ptr).done.is_none() && win::is_window_alive(old_hwnd) {
-            return old_hwnd;
+        if win::is_window_alive(old_hwnd) {
+            let ptr = GetWindowLongPtrW(old_hwnd, GWLP_USERDATA) as *mut EncDlg;
+            if !ptr.is_null() && (*ptr).done.is_none() {
+                return old_hwnd;
+            }
+            // 上一个弹窗已经处于“结果展示，等 1.6 秒自动关闭”的状态；
+            // 新合成不能复用它的 Arc，否则进度永远不会刷新。
+            DestroyWindow(old_hwnd);
+        } else {
+            ENC_DLG_HWND.store(0, Ordering::SeqCst);
         }
-        // 上一个弹窗已经处于“结果展示，等 1.6 秒自动关闭”的状态；
-        // 新合成不能复用它的 Arc，否则进度永远不会刷新。
-        DestroyWindow(old_hwnd);
     }
 
     let (dw, dh) = (scale::px(380), scale::px(196));
