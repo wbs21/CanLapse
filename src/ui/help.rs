@@ -6,9 +6,10 @@ use std::sync::Once;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, InvalidateRect, HBRUSH, PAINTSTRUCT,
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FrameRect, InvalidateRect,
+    HBRUSH, PAINTSTRUCT,
 };
-use windows_sys::Win32::UI::Controls::ShowScrollBar;
+use windows_sys::Win32::UI::Controls::{SetWindowTheme, ShowScrollBar};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -17,8 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
     CREATESTRUCTW, GWLP_USERDATA, IDC_ARROW, MSG, SWP_NOZORDER, SW_SHOW, WM_CLOSE, WM_COMMAND,
     WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_NCCREATE, WM_PAINT,
-    WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_POPUP, WS_SYSMENU,
-    WS_THICKFRAME, WS_VISIBLE,
+    WM_SIZE, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::lang;
@@ -52,6 +52,19 @@ struct State {
     close: HWND,
 }
 
+fn edit_area(w: i32, h: i32) -> RECT {
+    let pad = super::scale::px(12);
+    let btn_h = super::scale::px(28);
+    let gap = super::scale::px(8);
+    let edit_h = (h - pad * 2 - btn_h - gap).max(40);
+    RECT {
+        left: pad,
+        top: pad,
+        right: (w - pad).max(pad + 40),
+        bottom: pad + edit_h,
+    }
+}
+
 unsafe fn layout(hwnd: HWND, st: &State) {
     let mut rc: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut rc);
@@ -61,21 +74,21 @@ unsafe fn layout(hwnd: HWND, st: &State) {
     let gap = super::scale::px(8);
     let w = (rc.right - rc.left).max(1);
     let h = (rc.bottom - rc.top).max(1);
-    let edit_h = (h - pad * 2 - btn_h - gap).max(40);
+    let er = edit_area(w, h);
     SetWindowPos(
         st.edit,
         null_mut(),
-        pad,
-        pad,
-        (w - pad * 2).max(40),
-        edit_h,
+        er.left,
+        er.top,
+        (er.right - er.left).max(40),
+        (er.bottom - er.top).max(40),
         SWP_NOZORDER,
     );
     SetWindowPos(
         st.close,
         null_mut(),
         (w - pad - btn_w).max(pad),
-        pad + edit_h + gap,
+        er.bottom + gap,
         btn_w,
         btn_h,
         SWP_NOZORDER,
@@ -122,7 +135,7 @@ unsafe extern "system" fn help_wndproc(
                 let edit_cls = win::wide("EDIT");
                 let text = win::wide(GUIDE_TEXT);
                 st.edit = CreateWindowExW(
-                    WS_EX_CLIENTEDGE,
+                    0,
                     edit_cls.as_ptr(),
                     text.as_ptr(),
                     WS_CHILD
@@ -167,6 +180,9 @@ unsafe extern "system" fn help_wndproc(
                     super::theme::decorate(st.close, super::theme::Role::Ghost);
                 }
                 if !st.edit.is_null() {
+                    // 深色滚动条/无蓝色焦点边框（与主窗口的深色控件一致）。
+                    let dark = win::wide("DarkMode_Explorer");
+                    let _ = SetWindowTheme(st.edit, dark.as_ptr(), null());
                     SetWindowSubclass(st.edit, Some(edit_subclass), EDIT_SUBCLASS_ID, 0);
                     ShowScrollBar(st.edit, 1, 1); // SB_VERT
                 }
@@ -195,7 +211,20 @@ unsafe extern "system" fn help_wndproc(
             let mut rc: RECT = std::mem::zeroed();
             GetClientRect(hwnd, &mut rc);
             let br: HBRUSH = super::theme::bg_brush();
-            windows_sys::Win32::Graphics::Gdi::FillRect(hdc, &rc, br);
+            FillRect(hdc, &rc, br);
+            // 文本区自绘深色边框（去掉系统白色 client edge）。
+            let w = (rc.right - rc.left).max(1);
+            let h = (rc.bottom - rc.top).max(1);
+            let er = edit_area(w, h);
+            let border = RECT {
+                left: er.left - 1,
+                top: er.top - 1,
+                right: er.right + 1,
+                bottom: er.bottom + 1,
+            };
+            let b = CreateSolidBrush(super::theme::BORDER);
+            FrameRect(hdc, &border, b);
+            DeleteObject(b as _);
             EndPaint(hwnd, &ps);
             0
         }
