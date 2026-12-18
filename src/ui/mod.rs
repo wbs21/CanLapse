@@ -11,6 +11,7 @@
 
 mod dropdown;
 mod floatbar;
+mod region;
 mod scale;
 mod theme;
 
@@ -87,6 +88,8 @@ const WM_APP_DESTROY: u32 = 0x8001;
 /// 界面实时预览的抓帧上限宽度：160×100 的框用 480 宽足够，
 /// 比每帧拷整张画布省一两个数量级的带宽/分配。
 const PREVIEW_MAX_W: i32 = 480;
+/// 选区浮层的底图宽度：比 160×100 的预览大，方便用户看清画布/面板边界并精确拖动。
+const REGION_PREVIEW_MAX_W: i32 = 960;
 
 const PREVIEW_W: i32 = 140;
 const PREVIEW_H: i32 = 88;
@@ -459,12 +462,30 @@ impl App {
         }
     }
 
-    fn crop_navigator_preview(&self, frame: &Frame) -> Option<Frame> {
-        if !self.sai_navigator_mode {
+    /// 按当前录制区域裁剪预览帧。
+    ///
+    /// 导航器模式下 `canvas_rect` 是“预览坐标”；窗口模式下它是目标窗口客户区坐标
+    /// （全分辨率），而预览帧可能被按比例缩小过，所以要按比例映射后再裁。
+    fn crop_preview(&self, frame: &Frame) -> Option<Frame> {
+        let rect = self.canvas_rect?;
+        if self.sai_navigator_mode {
+            return frame.crop(rect.x, rect.y, rect.width, rect.height).ok();
+        }
+        if !self.canvas_window_mode {
             return None;
         }
-        let rect = self.canvas_rect?;
-        frame.crop(rect.x, rect.y, rect.width, rect.height).ok()
+        let target = self.target.as_ref()?;
+        let (cw, ch) = target.client_size();
+        if cw <= 0 || ch <= 0 {
+            return None;
+        }
+        let sx = frame.width as f64 / cw as f64;
+        let sy = frame.height as f64 / ch as f64;
+        let x = clamp_i32((rect.x as f64 * sx).round() as i32, 0, frame.width - 1);
+        let y = clamp_i32((rect.y as f64 * sy).round() as i32, 0, frame.height - 1);
+        let w = ((rect.width as f64 * sx).round() as i32).clamp(1, frame.width - x);
+        let h = ((rect.height as f64 * sy).round() as i32).clamp(1, frame.height - y);
+        frame.crop(x, y, w, h).ok()
     }
 
     fn restore_preview_worker(&mut self) {
@@ -485,13 +506,7 @@ impl App {
                         self.canvas_rect = Some(rect);
                     }
                 }
-                let frame = if self.sai_navigator_mode {
-                    self.canvas_rect
-                        .and_then(|rect| crate::navigator::crop_canvas(&raw, rect).ok())
-                        .unwrap_or(raw)
-                } else {
-                    raw
-                };
+                let frame = self.crop_preview(&raw).unwrap_or(raw);
                 self.preview_size = (frame.width, frame.height);
                 self.preview = Some(frame);
                 self.preview_err = None;
@@ -515,6 +530,14 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
         top: y,
         right: x + w,
         bottom: y + h,
+    }
+}
+
+fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if hi < lo {
+        lo
+    } else {
+        v.clamp(lo, hi)
     }
 }
 
@@ -1391,7 +1414,7 @@ impl App {
             win::ancestor_chain(hwnd)
         );
         let (preview_worker, raw_preview) =
-            match PreviewWorker::new(hwnd, scale::px(PREVIEW_MAX_W), false) {
+            match PreviewWorker::new(hwnd, scale::px(REGION_PREVIEW_MAX_W), false) {
                 Ok(value) => value,
                 Err(e) => {
                     logline!("[canvas-window] 抓帧失败：{e}");
@@ -1401,11 +1424,18 @@ impl App {
                     return;
                 }
             };
-        let rect = crate::navigator::CanvasRect {
-            x: 0,
-            y: 0,
-            width: cw,
-            height: ch,
+        // 让用户先确认录制区域：主窗暂时最小化，浮层盖在目标窗口上。
+        ShowWindow(self.hwnd, SW_MINIMIZE);
+        let region = region::choose_region(self.hwnd, &info, &raw_preview);
+        ShowWindow(self.hwnd, SW_RESTORE);
+        SetForegroundWindow(self.hwnd);
+        let Some(rect) = region else {
+            logline!("[region] 用户取消录制区域选择");
+            self.restore_preview_worker();
+            self.refresh_labels();
+            let t = win::wide(lang::s(lang::K::PickCanceled));
+            SetWindowTextW(self.ctl.status, t.as_ptr());
+            return;
         };
         self.preview_worker = Some(preview_worker);
         self.preview_size = (raw_preview.width, raw_preview.height);
@@ -1417,10 +1447,14 @@ impl App {
         self.sai_navigator_mode = false;
         self.pick_state = PickState::Ok;
         logline!(
-            "[pick] 拾取完成 pick_state={:?} 预览={}x{}",
+            "[pick] 拾取完成 pick_state={:?} 预览={}x{} region=({},{},{},{})",
             self.pick_state,
             self.preview.as_ref().map(|f| f.width).unwrap_or(0),
-            self.preview.as_ref().map(|f| f.height).unwrap_or(0)
+            self.preview.as_ref().map(|f| f.height).unwrap_or(0),
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height
         );
         self.target = Some(info);
         self.refresh_labels();
@@ -1576,6 +1610,11 @@ impl App {
             // GUI 流程启用"其他软件在前台就暂停"（用户点完录制会点进画布）
             fg_pause: true,
             canvas_window: self.canvas_window_mode && !self.sai_navigator_mode,
+            crop: if self.canvas_window_mode && !self.sai_navigator_mode {
+                self.canvas_rect
+            } else {
+                None
+            },
             navigator: self.sai_navigator_mode,
         };
         // 消耗掉录制开始前可能按住的 Esc，避免刚点开始就被误判为停止。
@@ -2066,7 +2105,12 @@ impl App {
                                     }
                                 }
                             }
-                            if self.canvas_window_mode && !self.sai_navigator_mode {
+                            // 普通窗口模式：区域由用户在选区浮层里确定，不能在这里被“整窗”覆盖。
+                            // 只有旧路径/尚未选择区域时才退回整个客户区。
+                            if self.canvas_window_mode
+                                && !self.sai_navigator_mode
+                                && self.canvas_rect.is_none()
+                            {
                                 if let Some(target) = &self.target {
                                     let (width, height) = target.client_size();
                                     self.canvas_rect = Some(crate::navigator::CanvasRect {
@@ -2077,7 +2121,7 @@ impl App {
                                     });
                                 }
                             }
-                            let frame = self.crop_navigator_preview(&raw).unwrap_or(raw);
+                            let frame = self.crop_preview(&raw).unwrap_or(raw);
                             let size = (frame.width, frame.height);
                             if self.preview_size != (0, 0) && size != self.preview_size {
                                 logline!(

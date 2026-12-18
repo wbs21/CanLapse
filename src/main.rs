@@ -384,6 +384,7 @@ fn cmd_record(a: RecordArgs) -> i32 {
         fill_rgb: [0, 0, 0],
         fg_pause: !a.no_fg_pause,
         canvas_window: a.canvas_window,
+        crop: None,
         navigator: a.navigator,
     };
     let shared = recorder::Shared::new();

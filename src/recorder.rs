@@ -76,6 +76,9 @@ pub struct RecorderConfig {
     pub fg_pause: bool,
     /// 从用户选择的第二视图采集完整画布。
     pub canvas_window: bool,
+    /// 窗口模式下的录制区域（目标窗口客户区坐标）；None = 整个客户区。
+    /// 导航器模式由录制线程自己检测画布区域，不使用此字段。
+    pub crop: Option<crate::navigator::CanvasRect>,
     /// 旧兼容入口：自动查找 SAI2/CSP 导航器。
     pub navigator: bool,
 }
@@ -977,6 +980,30 @@ fn run_navigator(cfg: &RecorderConfig, shared: &Arc<Shared>) -> Result<(), Strin
     run_canvas_capture(cfg, shared, nav.capture.hwnd, &nav.root, true)
 }
 
+/// 把用户选定的窗口区域限制在当前客户区内；尺寸过小/越界时退回 None（整窗）。
+fn clamp_crop_rect(
+    rect: crate::navigator::CanvasRect,
+    width: i32,
+    height: i32,
+) -> Option<crate::navigator::CanvasRect> {
+    if width < 2 || height < 2 {
+        return None;
+    }
+    let x = rect.x.clamp(0, width - 1);
+    let y = rect.y.clamp(0, height - 1);
+    let w = rect.width.min(width - x);
+    let h = rect.height.min(height - y);
+    if w < 16 || h < 16 {
+        return None;
+    }
+    Some(crate::navigator::CanvasRect {
+        x,
+        y,
+        width: w,
+        height: h,
+    })
+}
+
 fn run_canvas_capture(
     cfg: &RecorderConfig,
     shared: &Arc<Shared>,
@@ -994,14 +1021,21 @@ fn run_canvas_capture(
         ThumbnailCapture::new_preferred(capture_hwnd)?
     };
     let full = cap.grab()?;
+    let full_rect = navigator::CanvasRect {
+        x: 0,
+        y: 0,
+        width: full.width,
+        height: full.height,
+    };
     let mut canvas_rect = if navigator_mode {
         navigator::detect_canvas_rect(&full)?
     } else {
-        navigator::CanvasRect {
-            x: 0,
-            y: 0,
-            width: full.width,
-            height: full.height,
+        match cfg
+            .crop
+            .and_then(|r| clamp_crop_rect(r, full.width, full.height))
+        {
+            Some(r) => r,
+            None => full_rect,
         }
     };
     let initial = navigator::crop_canvas(&full, canvas_rect)?;
@@ -1230,12 +1264,16 @@ fn run_canvas_capture(
                             }
                         }
                     } else if !navigator_mode && rect_dirty {
-                        canvas_rect = navigator::CanvasRect {
-                            x: 0,
-                            y: 0,
-                            width: raw_cur.width,
-                            height: raw_cur.height,
-                        };
+                        // 窗口尺寸变化后，用户选定区域仍按客户区坐标生效；越界就夹回当前客户区。
+                        canvas_rect = cfg
+                            .crop
+                            .and_then(|r| clamp_crop_rect(r, raw_cur.width, raw_cur.height))
+                            .unwrap_or(navigator::CanvasRect {
+                                x: 0,
+                                y: 0,
+                                width: raw_cur.width,
+                                height: raw_cur.height,
+                            });
                         rect_dirty = false;
                         last_rect_check = Instant::now();
                     }
