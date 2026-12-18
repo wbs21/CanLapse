@@ -6,7 +6,7 @@ Pick a canvas window once, and CanLapse quietly captures it on a schedule, keeps
 actually changed, and exports a 30 fps MP4 when you stop. Built for digital painters using SAI2,
 Photoshop, CLIP STUDIO PAINT or Krita.
 
-`v2.0.3` · single-file executable · no DLLs · English / 中文 UI (follows system language)
+`v2.1.0` · single-file executable · no DLLs · English / 中文 UI (follows system language)
 
 ![Main window](docs/evidence/ui-main-en.png)
 
@@ -35,7 +35,7 @@ Photoshop, CLIP STUDIO PAINT or Krita.
 
 ## Quick start
 
-1. Extract `CanLapse-v2.0.3-win64.zip` to any writable folder (for example `D:\Tools\CanLapse`).
+1. Extract `CanLapse-v2.1.0-win64.zip` to any writable folder (for example `D:\Tools\CanLapse`).
 2. Run `CanLapse.exe`.
 3. Choose the source for your app:
    - SAI2, Photoshop, Krita, and most other apps: click **Select Canvas Window** and
@@ -166,7 +166,7 @@ pwsh -File tools\build.ps1 -Profile release
 pwsh -File tools\build.ps1 -Profile release -SignThumbprint <certificate-thumbprint>
 
 # assemble dist\CanLapse-v<version>-win64.zip (exe + usage guide + bundled help docs + licenses)
-pwsh -File tools\package.ps1 -Version 2.0.3
+pwsh -File tools\package.ps1 -Version 2.1.0
 
 # tests
 cargo test --offline
