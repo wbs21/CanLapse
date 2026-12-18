@@ -34,6 +34,7 @@ const ES_NOHIDESEL: u32 = 0x0100;
 const WS_VSCROLL: u32 = 0x0020;
 const BS_DEFPUSHBUTTON: u32 = 0x0001;
 const VK_ESCAPE: u16 = 0x1B;
+const WM_SETICON: u32 = 0x0080;
 
 static REG: Once = Once::new();
 
@@ -255,6 +256,13 @@ pub fn show(owner: HWND) {
         if hwnd.is_null() {
             drop(Box::from_raw(state_ptr));
             return;
+        }
+        // 与主窗口一致的深色标题栏 + CanLapse 图标。
+        super::theme::dark_window_frame(hwnd);
+        let icon = super::app_icon();
+        if !icon.is_null() {
+            SendMessageW(hwnd, WM_SETICON, 1, icon as isize); // ICON_BIG
+            SendMessageW(hwnd, WM_SETICON, 0, icon as isize); // ICON_SMALL
         }
         logline!("[help] 打开纯文本帮助弹窗 hwnd=0x{:X}", hwnd as isize);
         ShowWindow(hwnd, SW_SHOW);

@@ -135,7 +135,7 @@ keys! {
     DeleteConfirm   => ("Delete session “{}” and all of its cached data?", "确定删除会话「{}」及其全部缓存数据吗？"),
 
     // 帮助正文（优先打开随包 PDF；PDF 不在时回退到这份文本）
-    HelpTitle       => ("CanLapse capture guide", "CanLapse 窗口采集方法提升"),
+    HelpTitle       => ("Dual-Window Recording Guide", "双窗口录制方法"),
     HelpBody        => (
         "SAI2 dual-view capture:\n\
          1. View → New Floating View. Resize the new view to match the canvas aspect ratio, then press Ctrl+0 to fit the canvas. This view is for recording only; do not pan, zoom, or rotate it. Larger view = sharper recording.\n\

@@ -2192,7 +2192,7 @@ impl App {
 ///
 /// 调用方必须保证当前模块是已加载的主模块 —— `GetModuleHandleW` 返回的句柄
 /// 指向本 exe。在本项目里只在 UI 初始化阶段调用一次，满足前提。
-unsafe fn app_icon() -> *mut core::ffi::c_void {
+pub(super) unsafe fn app_icon() -> *mut core::ffi::c_void {
     windows_sys::Win32::UI::WindowsAndMessaging::LoadImageW(
         win::module_handle(),
         101 as *const u16,
