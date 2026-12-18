@@ -105,15 +105,15 @@ const REC_FPS_KEYS: [(lang::K, f64); 4] = [
     (lang::K::Fps1, 1.0),
     (lang::K::Fps2, 2.0),
 ];
-/// 帧密度默认第 1 档（1 帧 / 5 秒）
-const REC_FPS_DEFAULT: usize = 0;
+/// 帧密度默认第 4 档（每秒录制 2 帧）
+const REC_FPS_DEFAULT: usize = 3;
 
 /// 画面检测灵敏度 9 档：档位 1~9 → 变化像素比例阈值（数字越大越灵敏）
 const SENS_LEVELS: [f32; 9] = [
     0.007, 0.006, 0.005, 0.004, 0.003, 0.002, 0.001, 0.00075, 0.0005,
 ];
-/// 默认第 6 档（0.002）
-const SENS_DEFAULT: usize = 5;
+/// 默认第 8 档（0.00075）
+const SENS_DEFAULT: usize = 7;
 
 /// 播放帧率与画质固定，不提供选择
 const EXPORT_FPS: f64 = 30.0;
@@ -3029,7 +3029,7 @@ mod tests {
             SENS_LEVELS,
             [0.007, 0.006, 0.005, 0.004, 0.003, 0.002, 0.001, 0.00075, 0.0005]
         );
-        assert_eq!(SENS_DEFAULT, 5);
+        assert_eq!(SENS_DEFAULT, 7);
     }
 
     #[test]

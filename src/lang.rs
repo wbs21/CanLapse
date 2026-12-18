@@ -133,10 +133,10 @@ keys! {
     PreviewEmpty    => ("Preview\nshown after selecting a canvas window", "预览区域\n选择画布窗口后显示"),
 
     // 帧密度选项
-    Fps1of5         => ("1 frame / 5 s", "1 帧 / 5 秒"),
-    Fps1of2         => ("1 frame / 2 s", "1 帧 / 2 秒"),
-    Fps1            => ("1 frame / s", "1 帧 / 秒"),
-    Fps2            => ("2 frames / s", "2 帧 / 秒"),
+    Fps1of5         => ("1 frame every 5 s", "每5秒录制1帧"),
+    Fps1of2         => ("1 frame every 2 s", "每2秒录制1帧"),
+    Fps1            => ("1 frame per second", "每秒录制1帧"),
+    Fps2            => ("2 frames per second", "每秒录制2帧"),
 
     // ---- 消息框 ----
     Notice          => ("Notice", "提示"),

@@ -122,8 +122,8 @@ canvas HWND ──► DWM thumbnail (DwmRegisterThumbnail + rcSource crop)
 
 | Setting | Options | Default |
 |---|---|---|
-| Frame density | 1 frame / 5 s · 1 frame / 2 s · 1 frame / s · 2 frames / s | **1 frame / 5 s** |
-| Change sensitivity | 1 = 0.007 · 2 = 0.006 · 3 = 0.005 · 4 = 0.004 · 5 = 0.003 · **6 = 0.002** · 7 = 0.001 · 8 = 0.00075 · 9 = 0.0005 | **6** |
+| Frame density | 1 frame every 5 s · 1 frame every 2 s · 1 frame per second · 2 frames per second | **2 frames per second** |
+| Change sensitivity | 1 = 0.007 · 2 = 0.006 · 3 = 0.005 · 4 = 0.004 · 5 = 0.003 · 6 = 0.002 · 7 = 0.001 · **8 = 0.00075** · 9 = 0.0005 | **8** |
 | Playback rate | fixed 30 fps | — |
 | Quality | fixed medium (H.264, ~0.06 bpp) | — |
 | Auto-clean cache | delete streaming session data after a successful finalize | on |
