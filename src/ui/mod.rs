@@ -541,6 +541,23 @@ fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
     }
 }
 
+/// 选区浮层自动识别用的一帧快照：只用来算建议区域，不显示；抓完立即释放抓帧器。
+fn capture_region_frame(hwnd: HWND) -> Option<Frame> {
+    match ThumbnailCapture::new_scaled_preferred(hwnd, scale::px(REGION_PREVIEW_MAX_W)) {
+        Ok(mut cap) => match cap.grab() {
+            Ok(frame) => Some(frame),
+            Err(e) => {
+                logline!("[region] 自动识别抓帧失败（将默认整个窗口）：{e}");
+                None
+            }
+        },
+        Err(e) => {
+            logline!("[region] 创建自动识别抓帧器失败（将默认整个窗口）：{e}");
+            None
+        }
+    }
+}
+
 /// 计算所有控件的目标位置，并返回（内容所需高度, 预览矩形）
 ///
 /// 宽度按 330px 设计（用户要求）：左右边距 8px，控件按剩余宽度自适应。
@@ -1413,20 +1430,11 @@ impl App {
             win::root_of(hwnd) as isize,
             win::ancestor_chain(hwnd)
         );
-        let (preview_worker, raw_preview) =
-            match PreviewWorker::new(hwnd, scale::px(REGION_PREVIEW_MAX_W), false) {
-                Ok(value) => value,
-                Err(e) => {
-                    logline!("[canvas-window] 抓帧失败：{e}");
-                    self.restore_preview_worker();
-                    let t = win::wide(&lang::f(lang::K::GrabFailed, &[&e]));
-                    SetWindowTextW(self.ctl.status, t.as_ptr());
-                    return;
-                }
-            };
-        // 让用户先确认录制区域：主窗暂时最小化，浮层盖在目标窗口上。
+        // 自动识别只需要一帧，抓完立即销毁抓帧器；调整区域期间不运行预览线程。
+        let auto_frame = capture_region_frame(hwnd);
+        // 让用户先确认录制区域：主窗暂时最小化，浮层直接透出目标窗口的真实屏幕内容。
         ShowWindow(self.hwnd, SW_MINIMIZE);
-        let region = region::choose_region(self.hwnd, &info, &raw_preview);
+        let region = region::choose_region(self.hwnd, &info, auto_frame.as_ref());
         ShowWindow(self.hwnd, SW_RESTORE);
         SetForegroundWindow(self.hwnd);
         let Some(rect) = region else {
@@ -1437,15 +1445,31 @@ impl App {
             SetWindowTextW(self.ctl.status, t.as_ptr());
             return;
         };
+        // 区域确认后才启动实时预览。
+        let (preview_worker, raw_preview) =
+            match PreviewWorker::new(hwnd, scale::px(PREVIEW_MAX_W), false) {
+                Ok(value) => value,
+                Err(e) => {
+                    logline!("[canvas-window] 抓帧失败：{e}");
+                    self.restore_preview_worker();
+                    let t = win::wide(&lang::f(lang::K::GrabFailed, &[&e]));
+                    SetWindowTextW(self.ctl.status, t.as_ptr());
+                    return;
+                }
+            };
         self.preview_worker = Some(preview_worker);
-        self.preview_size = (raw_preview.width, raw_preview.height);
-        self.preview_source_size = self.preview_size;
-        self.preview = Some(raw_preview);
-        self.preview_err = None;
         self.canvas_window_mode = true;
         self.canvas_rect = Some(rect);
         self.sai_navigator_mode = false;
         self.pick_state = PickState::Ok;
+        self.target = Some(info);
+        // 首帧预览立即按用户确认的区域裁剪，不能先显示整窗再等定时器刷新。
+        let raw_size = (raw_preview.width, raw_preview.height);
+        let cropped = self.crop_preview(&raw_preview).unwrap_or(raw_preview);
+        self.preview_source_size = raw_size;
+        self.preview_size = (cropped.width, cropped.height);
+        self.preview = Some(cropped);
+        self.preview_err = None;
         logline!(
             "[pick] 拾取完成 pick_state={:?} 预览={}x{} region=({},{},{},{})",
             self.pick_state,
@@ -1456,7 +1480,6 @@ impl App {
             rect.width,
             rect.height
         );
-        self.target = Some(info);
         self.refresh_labels();
         // 拾取期间主窗口被最小化过，WM_PAINT 的时机不保证；这里**同步**重绘一次，
         // 保证"点完标题栏，预览立刻出现"，而不是等下一个计时器/曝光周期。
