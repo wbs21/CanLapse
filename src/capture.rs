@@ -43,7 +43,11 @@ use crate::logline;
 use crate::win;
 
 const HOST_CLASS: &str = "CanLapseThumbnailHost";
+const PW_CLIENTONLY_FLAG: u32 = 0x1;
 const PW_RENDERFULLCONTENT_FLAG: u32 = 0x2;
+/// 直接抓源窗口时只渲染客户区：顶层窗口的标题栏/边框不属于录制内容，
+/// 否则捕获帧会比屏幕上客户区多出顶部标题栏，导致选区显示与录制错位。
+const PW_SOURCE_FLAGS: u32 = PW_CLIENTONLY_FLAG | PW_RENDERFULLCONTENT_FLAG;
 static REGISTER_HOST_CLASS: Once = Once::new();
 static OFFSCREEN_FALLBACK_LOGGED: Once = Once::new();
 static PREFERRED_DIRECT_LOGGED: Once = Once::new();
@@ -709,7 +713,7 @@ impl ThumbnailCapture {
             return Err(format!("源窗口客户区尺寸异常（{w}x{h}）"));
         }
         if self.out == (w, h) {
-            let ok = unsafe { PrintWindow(self.target, self.dib.dc, PW_RENDERFULLCONTENT_FLAG) };
+            let ok = unsafe { PrintWindow(self.target, self.dib.dc, PW_SOURCE_FLAGS) };
             if ok == 0 {
                 return Err("PrintWindow(源窗口) 返回失败".into());
             }
@@ -731,7 +735,7 @@ impl ThumbnailCapture {
             let Some(source_dib) = self.direct_dib.as_ref() else {
                 return Err("直接抓取源缓冲未初始化".into());
             };
-            let ok = unsafe { PrintWindow(self.target, source_dib.dc, PW_RENDERFULLCONTENT_FLAG) };
+            let ok = unsafe { PrintWindow(self.target, source_dib.dc, PW_SOURCE_FLAGS) };
             if ok == 0 {
                 return Err("PrintWindow(源窗口) 返回失败".into());
             }
@@ -758,7 +762,7 @@ impl ThumbnailCapture {
                 || prev.changed_enough_bytes(&frame.bgra, threshold));
         }
 
-        let ok = unsafe { PrintWindow(self.target, self.dib.dc, PW_RENDERFULLCONTENT_FLAG) };
+        let ok = unsafe { PrintWindow(self.target, self.dib.dc, PW_SOURCE_FLAGS) };
         if ok == 0 {
             return Err("PrintWindow(源窗口) 返回失败".into());
         }
