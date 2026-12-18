@@ -194,6 +194,8 @@ keys! {
     // ---- 会话列表 ----
     SessionItem     => ("{} ｜ {} frames", "{} ｜ {} 帧"),
 
+    CloseBtn        => ("Close", "关闭"),
+
     // ---- 窗口录制区域选择浮层 ----
     RegionTitle     => ("Adjust recording region", "调整录制区域"),
     RegionHint      => ("Drag to move · drag edges/corners to resize · Enter OK · Esc Cancel", "拖动移动 · 拖动边角缩放 · Enter 确定 · Esc 取消"),

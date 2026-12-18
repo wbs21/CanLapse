@@ -11,6 +11,7 @@
 
 mod dropdown;
 mod floatbar;
+mod help;
 mod region;
 mod scale;
 mod theme;
@@ -1443,33 +1444,7 @@ impl App {
     }
 
     unsafe fn show_help(&self) {
-        const GUIDE_NAME: &str = "CanLapse窗口采集方法提升.pdf";
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                candidates.push(dir.join(GUIDE_NAME));
-                candidates.push(dir.join("docs").join(GUIDE_NAME));
-                candidates.push(dir.join("..").join("..").join("docs").join(GUIDE_NAME));
-            }
-        }
-        if let Ok(cwd) = std::env::current_dir() {
-            candidates.push(cwd.join("docs").join(GUIDE_NAME));
-        }
-        for p in candidates {
-            if p.is_file() {
-                logline!("[help] 打开窗口采集方法 PDF：{}", p.display());
-                match win::open_path(&p) {
-                    Ok(()) => return,
-                    Err(e) => logline!("[help] {e}"),
-                }
-            }
-        }
-        logline!("[help] 未找到随包 PDF，显示内置帮助文本");
-        message(
-            self.hwnd,
-            lang::s(lang::K::HelpTitle),
-            lang::s(lang::K::HelpBody),
-        );
+        help::show(self.hwnd);
     }
 
     unsafe fn start_recording(&mut self) {
