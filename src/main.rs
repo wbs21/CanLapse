@@ -340,8 +340,11 @@ fn cmd_record(a: RecordArgs) -> i32 {
         threshold: a.threshold,
         fill_rgb: [0, 0, 0],
         fg_pause: !a.no_fg_pause,
-        canvas_window: a.canvas_window,
-        crop: None,
+        target: if a.canvas_window {
+            recorder::CaptureTarget::CanvasWindow { crop: None }
+        } else {
+            recorder::CaptureTarget::WholeWindow
+        },
     };
     let shared = recorder::Shared::new();
     let worker = recorder::spawn(cfg, shared.clone());

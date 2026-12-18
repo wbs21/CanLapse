@@ -57,6 +57,18 @@ impl Phase {
     }
 }
 
+/// 录制目标：整窗录制，或按用户确认的区域裁剪的画布窗口录制。
+///
+/// 用枚举代替原来的 `canvas_window: bool + crop: Option<..>` 两个独立字段，
+/// 从类型上排除“画布模式却没有区域 / 非画布模式却带 crop”的非法组合。
+#[derive(Clone, Copy, Debug)]
+pub enum CaptureTarget {
+    WholeWindow,
+    CanvasWindow {
+        crop: Option<crate::detect::CanvasRect>,
+    },
+}
+
 #[derive(Clone)]
 pub struct RecorderConfig {
     pub hwnd: isize,
@@ -74,10 +86,8 @@ pub struct RecorderConfig {
     /// 但**命令行/脚本**常常是"在终端里录一个后台窗口"，此时前台永远是终端，
     /// 规则会让录制一直暂停、一帧都不出 —— 所以这类场景要能关掉。
     pub fg_pause: bool,
-    /// 从用户选择的第二视图采集完整画布。
-    pub canvas_window: bool,
-    /// 窗口模式下的录制区域（目标窗口客户区坐标）；None = 整个客户区。
-    pub crop: Option<crate::detect::CanvasRect>,
+    /// 捕获目标：整窗，或带可选裁剪区域的画布窗口。
+    pub target: CaptureTarget,
 }
 
 pub struct Shared {
@@ -720,7 +730,7 @@ fn apply_marks(shared: &Shared, writer: &impl MarkerSink) {
 }
 
 fn run(cfg: &RecorderConfig, shared: &Arc<Shared>) -> Result<(), String> {
-    if cfg.canvas_window {
+    if matches!(cfg.target, CaptureTarget::CanvasWindow { .. }) {
         let hwnd = cfg.hwnd as HWND;
         let info = win::describe(hwnd);
         return run_canvas_capture(cfg, shared, hwnd, &info);
@@ -975,6 +985,10 @@ fn run_canvas_capture(
     use crate::detect;
 
     let target_pid = win::pid_of(capture_hwnd);
+    let crop = match cfg.target {
+        CaptureTarget::CanvasWindow { crop } => crop,
+        CaptureTarget::WholeWindow => None,
+    };
     // 抓帧器必须在本线程创建、使用和销毁（GDI/DWM 线程亲和性）。
     let mut cap = ThumbnailCapture::new_preferred(capture_hwnd)?;
     let full = cap.grab()?;
@@ -984,8 +998,7 @@ fn run_canvas_capture(
         width: full.width,
         height: full.height,
     };
-    let mut canvas_rect = cfg
-        .crop
+    let mut canvas_rect = crop
         .and_then(|r| clamp_crop_rect(r, full.width, full.height))
         .unwrap_or(full_rect);
     let initial = detect::crop_canvas(&full, canvas_rect)?;
@@ -1133,8 +1146,7 @@ fn run_canvas_capture(
                 grab_failures = 0;
                 if rect_dirty {
                     // 窗口尺寸变化后，用户选定区域仍按客户区坐标生效；越界就夹回当前客户区。
-                    canvas_rect = cfg
-                        .crop
+                    canvas_rect = crop
                         .and_then(|r| clamp_crop_rect(r, raw_cur.width, raw_cur.height))
                         .unwrap_or(detect::CanvasRect {
                             x: 0,

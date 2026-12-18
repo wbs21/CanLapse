@@ -1,0 +1,133 @@
+//! 实时预览抓帧线程。
+//!
+//! 构造后立即返回，首帧和后续帧都通过 `try_take()` 异步交给 UI 定时器；
+//! UI 线程永远不等待 `PrintWindow`，避免目标窗口忙时把主界面卡住。
+
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+use std::thread::JoinHandle;
+
+use windows_sys::Win32::Foundation::HWND;
+
+use crate::capture::ThumbnailCapture;
+use crate::frame::Frame;
+use crate::logline;
+
+enum PreviewCmd {
+    Grab,
+    SetVisible(bool),
+    Stop,
+}
+
+pub(super) struct PreviewWorker {
+    tx: SyncSender<PreviewCmd>,
+    rx: Receiver<Result<Frame, String>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl PreviewWorker {
+    pub(super) fn new(target: HWND, max_w: i32) -> Self {
+        let (cmd_tx, cmd_rx) = sync_channel::<PreviewCmd>(4);
+        let (frame_tx, frame_rx) = sync_channel::<Result<Frame, String>>(1);
+        let target_raw = target as isize;
+        let handle = std::thread::spawn(move || {
+            unsafe {
+                windows_sys::Win32::System::Threading::SetThreadPriority(
+                    windows_sys::Win32::System::Threading::GetCurrentThread(),
+                    -1,
+                );
+            }
+            let target = target_raw as HWND;
+            let mut cap = match ThumbnailCapture::new_scaled_preferred(target, max_w) {
+                Ok(capture) => capture,
+                Err(e) => {
+                    send_latest_preview(&frame_tx, Err(e));
+                    return;
+                }
+            };
+            let initial = match cap.grab() {
+                Ok(frame) => frame,
+                Err(e) => {
+                    send_latest_preview(&frame_tx, Err(e));
+                    return;
+                }
+            };
+            if !send_latest_preview(&frame_tx, Ok(initial.clone())) {
+                return;
+            }
+            let mut previous = Some(initial);
+            let mut next = Frame::new(0, 0, Vec::new());
+            while let Ok(cmd) = cmd_rx.recv() {
+                match cmd {
+                    PreviewCmd::SetVisible(visible) => {
+                        let _ = cap.set_visible(visible);
+                    }
+                    PreviewCmd::Grab => {
+                        if let Err(e) = cap.sync_source_size() {
+                            send_latest_preview(&frame_tx, Err(e));
+                            continue;
+                        }
+                        let result = match &previous {
+                            Some(frame) => cap
+                                .grab_if_changed(frame, 0.0, &mut next)
+                                .map(|changed| changed.then(|| next.clone())),
+                            None => cap.grab_into(&mut next).map(|_| Some(next.clone())),
+                        };
+                        match result {
+                            Ok(Some(frame)) => {
+                                if send_latest_preview(&frame_tx, Ok(frame.clone())) {
+                                    previous = Some(frame);
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                send_latest_preview(&frame_tx, Err(e));
+                            }
+                        }
+                    }
+                    PreviewCmd::Stop => break,
+                }
+            }
+        });
+        Self {
+            tx: cmd_tx,
+            rx: frame_rx,
+            handle: Some(handle),
+        }
+    }
+
+    pub(super) fn request_frame(&self) {
+        let _ = self.tx.try_send(PreviewCmd::Grab);
+    }
+
+    pub(super) fn set_visible(&self, visible: bool) {
+        let _ = self.tx.try_send(PreviewCmd::SetVisible(visible));
+    }
+
+    pub(super) fn try_take(&self) -> Option<Result<Frame, String>> {
+        match self.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("预览抓帧线程已退出".into())),
+        }
+    }
+}
+
+fn send_latest_preview(
+    tx: &SyncSender<Result<Frame, String>>,
+    result: Result<Frame, String>,
+) -> bool {
+    tx.try_send(result).is_ok()
+}
+
+impl Drop for PreviewWorker {
+    fn drop(&mut self) {
+        let _ = self.tx.try_send(PreviewCmd::Stop);
+        if let Some(handle) = self.handle.take() {
+            if !super::wait_handle(&handle, std::time::Duration::from_secs(2)) {
+                logline!("[preview] 抓帧线程收尾超时，转为后台退出");
+                return;
+            }
+            let _ = handle.join();
+        }
+    }
+}

@@ -12,13 +12,13 @@
 mod dropdown;
 mod floatbar;
 mod help;
+mod preview;
 mod region;
 mod scale;
 mod theme;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -49,9 +49,10 @@ use crate::encode::{self, EncodeOptions, EncodeOutcome, Progress, Quality};
 use crate::frame::Frame;
 use crate::lang;
 use crate::logline;
-use crate::recorder::{self, Phase, RecorderConfig, Shared};
+use crate::recorder::{self, CaptureTarget, Phase, RecorderConfig, Shared};
 use crate::session::Session;
 use crate::win;
+use preview::PreviewWorker;
 
 // ---------------------------------------------------------------------------
 // 控件 ID
@@ -200,141 +201,6 @@ struct EncState {
     worker: Option<JoinHandle<()>>,
 }
 
-enum PreviewCmd {
-    Grab,
-    SetVisible(bool),
-    Stop,
-}
-
-struct PreviewWorker {
-    tx: SyncSender<PreviewCmd>,
-    rx: Receiver<Result<Frame, String>>,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl PreviewWorker {
-    /// 启动预览线程并**立即返回**；首帧通过 `try_take()` 异步到达。
-    ///
-    /// 关键：`cap.grab()` 会走 `PrintWindow`（跨进程同步消息），目标窗口忙时
-    /// 可能阻塞很久。UI 线程绝不能在这里等首帧，所以构造时只建线程和通道，
-    /// 首帧由定时器轮询取回。
-    fn new_async(target: HWND, max_w: i32) -> Self {
-        let (cmd_tx, cmd_rx) = sync_channel::<PreviewCmd>(4);
-        let (frame_tx, frame_rx) = sync_channel::<Result<Frame, String>>(1);
-        let target_raw = target as isize;
-        let handle = std::thread::spawn(move || {
-            unsafe {
-                windows_sys::Win32::System::Threading::SetThreadPriority(
-                    windows_sys::Win32::System::Threading::GetCurrentThread(),
-                    -1,
-                );
-            }
-            let target = target_raw as HWND;
-            let mut cap = match ThumbnailCapture::new_scaled_preferred(target, max_w) {
-                Ok(capture) => capture,
-                Err(e) => {
-                    send_latest_preview(&frame_tx, Err(e));
-                    return;
-                }
-            };
-            let initial = match cap.grab() {
-                Ok(frame) => frame,
-                Err(e) => {
-                    send_latest_preview(&frame_tx, Err(e));
-                    return;
-                }
-            };
-            if !send_latest_preview(&frame_tx, Ok(initial.clone())) {
-                return;
-            }
-            let mut previous = Some(initial);
-            let mut next = Frame::new(0, 0, Vec::new());
-            while let Ok(cmd) = cmd_rx.recv() {
-                match cmd {
-                    PreviewCmd::SetVisible(visible) => {
-                        let _ = cap.set_visible(visible);
-                    }
-                    PreviewCmd::Grab => {
-                        if let Err(e) = cap.sync_source_size() {
-                            send_latest_preview(&frame_tx, Err(e));
-                            continue;
-                        }
-                        let result = match &previous {
-                            Some(frame) => cap
-                                .grab_if_changed(frame, 0.0, &mut next)
-                                .map(|changed| changed.then(|| next.clone())),
-                            None => cap.grab_into(&mut next).map(|_| Some(next.clone())),
-                        };
-                        match result {
-                            Ok(Some(frame)) => {
-                                if send_latest_preview(&frame_tx, Ok(frame.clone())) {
-                                    previous = Some(frame);
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(e) => {
-                                send_latest_preview(&frame_tx, Err(e));
-                            }
-                        }
-                    }
-                    PreviewCmd::Stop => break,
-                }
-            }
-        });
-        Self {
-            tx: cmd_tx,
-            rx: frame_rx,
-            handle: Some(handle),
-        }
-    }
-
-    /// 同步版：等待首帧后返回，供“选画布窗口”和停止录制后的预览恢复使用。
-    fn new(target: HWND, max_w: i32) -> Result<(Self, Frame), String> {
-        let worker = Self::new_async(target, max_w);
-        match worker.rx.recv_timeout(std::time::Duration::from_secs(5)) {
-            Ok(Ok(frame)) => Ok((worker, frame)),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err("预览抓帧器初始化超时".into()),
-        }
-    }
-
-    fn request_frame(&self) {
-        let _ = self.tx.try_send(PreviewCmd::Grab);
-    }
-
-    fn set_visible(&self, visible: bool) {
-        let _ = self.tx.try_send(PreviewCmd::SetVisible(visible));
-    }
-
-    fn try_take(&self) -> Option<Result<Frame, String>> {
-        match self.rx.try_recv() {
-            Ok(result) => Some(result),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err("预览抓帧线程已退出".into())),
-        }
-    }
-}
-
-fn send_latest_preview(
-    tx: &SyncSender<Result<Frame, String>>,
-    result: Result<Frame, String>,
-) -> bool {
-    tx.try_send(result).is_ok()
-}
-
-impl Drop for PreviewWorker {
-    fn drop(&mut self) {
-        let _ = self.tx.try_send(PreviewCmd::Stop);
-        if let Some(handle) = self.handle.take() {
-            if !wait_handle(&handle, std::time::Duration::from_secs(2)) {
-                logline!("[preview] 抓帧线程收尾超时，转为后台退出");
-                return;
-            }
-            let _ = handle.join();
-        }
-    }
-}
-
 #[derive(Default)]
 struct Ctl {
     title: HWND,
@@ -398,7 +264,7 @@ struct App {
 }
 
 /// 有界等待，但不消费 JoinHandle，超时后调用方仍可保留它。
-fn wait_handle(handle: &JoinHandle<()>, timeout: std::time::Duration) -> bool {
+pub(super) fn wait_handle(handle: &JoinHandle<()>, timeout: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     while !handle.is_finished() {
         if std::time::Instant::now() >= deadline {
@@ -475,20 +341,10 @@ impl App {
         let Some(target) = self.target.as_ref() else {
             return;
         };
-        match PreviewWorker::new(target.hwnd, scale::px(PREVIEW_MAX_W)) {
-            Ok((worker, raw)) => {
-                self.preview_worker = Some(worker);
-                let frame = self.crop_preview(&raw).unwrap_or(raw);
-                self.preview_size = (frame.width, frame.height);
-                self.preview = Some(frame);
-                self.preview_err = None;
-            }
-            Err(e) => {
-                self.preview = None;
-                self.preview_size = (0, 0);
-                logline!("[preview] 重建预览抓帧器失败：{e}");
-            }
-        }
+        self.preview_worker = Some(PreviewWorker::new(target.hwnd, scale::px(PREVIEW_MAX_W)));
+        self.preview = None;
+        self.preview_size = (0, 0);
+        self.preview_err = None;
     }
 }
 
@@ -1403,33 +1259,18 @@ impl App {
             SetWindowTextW(self.ctl.status, t.as_ptr());
             return;
         };
-        // 区域确认后才启动实时预览。
-        let (preview_worker, raw_preview) = match PreviewWorker::new(hwnd, scale::px(PREVIEW_MAX_W))
-        {
-            Ok(value) => value,
-            Err(e) => {
-                logline!("[canvas-window] 抓帧失败：{e}");
-                self.restore_preview_worker();
-                let t = win::wide(&lang::f(lang::K::GrabFailed, &[&e]));
-                SetWindowTextW(self.ctl.status, t.as_ptr());
-                return;
-            }
-        };
-        self.preview_worker = Some(preview_worker);
+        // 区域确认后异步启动实时预览：不在 UI 线程等首帧，避免目标窗口忙时界面冻结。
+        self.preview_worker = Some(PreviewWorker::new(hwnd, scale::px(PREVIEW_MAX_W)));
         self.canvas_window_mode = true;
         self.canvas_rect = Some(rect);
         self.pick_state = PickState::Ok;
         self.target = Some(info);
-        // 首帧预览立即按用户确认的区域裁剪，不能先显示整窗再等定时器刷新。
-        let cropped = self.crop_preview(&raw_preview).unwrap_or(raw_preview);
-        self.preview_size = (cropped.width, cropped.height);
-        self.preview = Some(cropped);
+        self.preview = None;
+        self.preview_size = (0, 0);
         self.preview_err = None;
         logline!(
-            "[pick] 拾取完成 pick_state={:?} 预览={}x{} region=({},{},{},{})",
+            "[pick] 拾取完成 pick_state={:?} 预览=异步加载 region=({},{},{},{})",
             self.pick_state,
-            self.preview.as_ref().map(|f| f.width).unwrap_or(0),
-            self.preview.as_ref().map(|f| f.height).unwrap_or(0),
             rect.x,
             rect.y,
             rect.width,
@@ -1501,11 +1342,12 @@ impl App {
             fill_rgb: [0, 0, 0],
             // GUI 流程启用"其他软件在前台就暂停"（用户点完录制会点进画布）
             fg_pause: true,
-            canvas_window: self.canvas_window_mode,
-            crop: if self.canvas_window_mode {
-                self.canvas_rect
+            target: if self.canvas_window_mode {
+                CaptureTarget::CanvasWindow {
+                    crop: self.canvas_rect,
+                }
             } else {
-                None
+                CaptureTarget::WholeWindow
             },
         };
         // 消耗掉录制开始前可能按住的 Esc，避免刚点开始就被误判为停止。

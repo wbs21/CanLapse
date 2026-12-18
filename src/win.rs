@@ -30,7 +30,6 @@ use windows_sys::Win32::System::Threading::{
     CreateMutexW, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_F8};
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
     EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow,
@@ -131,31 +130,6 @@ pub fn process_name(pid: u32) -> String {
 /// 但子窗口（尤其是跨进程的自定义控件）会同步发 `WM_GETTEXT`。如果 SAI2 当时
 /// 正在重绘/拖拽或消息循环卡住，UI 线程会被无限期阻塞。这里对子窗口改用
 /// `SendMessageTimeoutW`，超时直接返回空标题，宁可少一个诊断字段也不能卡界面。
-/// 用系统默认程序打开文件或目录。
-pub fn open_path(path: &std::path::Path) -> Result<(), String> {
-    let verb = wide("open");
-    let file = wide(&path.to_string_lossy());
-    let h = unsafe {
-        ShellExecuteW(
-            null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            null(),
-            null(),
-            1, // SW_SHOWNORMAL
-        )
-    };
-    let code = h as isize;
-    if code <= 32 {
-        Err(format!(
-            "ShellExecuteW 打开失败（code={code}）：{}",
-            path.display()
-        ))
-    } else {
-        Ok(())
-    }
-}
-
 pub fn window_title(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
     let is_top_level = unsafe { GetParent(hwnd).is_null() };
@@ -216,31 +190,6 @@ pub fn describe(hwnd: HWND) -> WindowInfo {
     }
 }
 
-/// 只取几何/类名，不取标题和进程名。
-///
-/// 用于 `list_child_windows` 的批量枚举：只需要尺寸和类名，
-/// 没必要为每个后代窗口发 WM_GETTEXT / OpenProcess（跨进程调用会阻塞）。
-fn describe_light(hwnd: HWND) -> WindowInfo {
-    unsafe {
-        let mut rect: RECT = std::mem::zeroed();
-        GetWindowRect(hwnd, &mut rect);
-        let mut client: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut client);
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        WindowInfo {
-            hwnd,
-            title: String::new(),
-            class_name: class_name(hwnd),
-            pid,
-            process: String::new(),
-            rect,
-            client,
-            minimized: IsIconic(hwnd) != 0,
-        }
-    }
-}
-
 /// 注意：HWND 是裸指针，不能放进 `static Mutex<..>`（不满足 Sync）。
 /// 所以结果通过 EnumWindows 的 lparam 用栈上的 Vec 收集，而不是全局静态。
 unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -265,41 +214,6 @@ pub fn list_windows() -> Vec<WindowInfo> {
     unsafe {
         EnumWindows(Some(enum_cb), &mut out as *mut Vec<WindowInfo> as LPARAM);
     }
-    out.sort_by_key(|w| {
-        let (cw, ch) = w.client_size();
-        -(cw as i64 * ch as i64)
-    });
-    out
-}
-
-unsafe extern "system" fn child_enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if IsWindowVisible(hwnd) == 0 {
-            return;
-        }
-        let out = &mut *(lparam as *mut Vec<HWND>);
-        out.push(hwnd);
-    }));
-    1
-}
-
-/// 枚举某个顶层窗口的全部可见后代，按客户区面积从大到小。
-pub fn list_child_windows(root: HWND) -> Vec<WindowInfo> {
-    let mut handles: Vec<HWND> = Vec::new();
-    unsafe {
-        EnumChildWindows(
-            root,
-            Some(child_enum_cb),
-            &mut handles as *mut Vec<HWND> as LPARAM,
-        );
-    }
-    // 这里只做子窗口候选筛选（尺寸/类名），不取标题/进程名：
-    // 对每个后代窗口同步发 WM_GETTEXT 可能在 SAI2 忙时把 UI 线程挂死。
-    let mut out: Vec<WindowInfo> = handles
-        .into_iter()
-        .map(describe_light)
-        .filter(|w| !w.class_name.is_empty())
-        .collect();
     out.sort_by_key(|w| {
         let (cw, ch) = w.client_size();
         -(cw as i64 * ch as i64)

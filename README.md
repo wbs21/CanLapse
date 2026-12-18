@@ -221,6 +221,7 @@ docs/evidence/        screenshots used in this README and in the logs
 
 ## Documentation
 
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module layers, thread boundaries and refactor roadmap (Chinese).
 - [CHANGELOG.md](CHANGELOG.md) — version history (English + Chinese).
 - [完工日志.md](完工日志.md) — Chinese completion/seal log: deliverables, verification matrix, build
   archaeology, per-version supplements (v1.1 i18n, v1.2 single-file).
