@@ -43,11 +43,7 @@ use crate::logline;
 use crate::win;
 
 const HOST_CLASS: &str = "CanLapseThumbnailHost";
-const PW_CLIENTONLY_FLAG: u32 = 0x1;
 const PW_RENDERFULLCONTENT_FLAG: u32 = 0x2;
-/// 直接抓源窗口时只渲染客户区：顶层窗口的标题栏/边框不属于录制内容，
-/// 否则捕获帧会比屏幕上客户区多出顶部标题栏，导致选区显示与录制错位。
-const PW_SOURCE_FLAGS: u32 = PW_CLIENTONLY_FLAG | PW_RENDERFULLCONTENT_FLAG;
 static REGISTER_HOST_CLASS: Once = Once::new();
 static OFFSCREEN_FALLBACK_LOGGED: Once = Once::new();
 static PREFERRED_DIRECT_LOGGED: Once = Once::new();
@@ -707,41 +703,53 @@ impl ThumbnailCapture {
         );
     }
 
-    fn grab_direct_into(&mut self, frame: &mut Frame) -> Result<(), String> {
-        let (w, h) = win::client_size(self.target);
-        if w <= 0 || h <= 0 {
-            return Err(format!("源窗口客户区尺寸异常（{w}x{h}）"));
+    /// 直接抓取源窗口，并**手动裁出客户区**。
+    ///
+    /// 不能依赖 `PW_CLIENTONLY`：部分应用（以及 `PW_RENDERFULLCONTENT` 组合）
+    /// 仍会把整个窗口（含标题栏/边框）画进 DC。这里统一先按窗口矩形抓完整窗口，
+    /// 再按“客户区原点 - 窗口原点”裁剪，确保捕获帧与屏幕上的客户区坐标一致。
+    fn grab_direct_client_frame(&mut self) -> Result<Frame, String> {
+        let (cw, ch) = win::client_size(self.target);
+        if cw <= 0 || ch <= 0 {
+            return Err(format!("源窗口客户区尺寸异常（{cw}x{ch}）"));
         }
-        if self.out == (w, h) {
-            let ok = unsafe { PrintWindow(self.target, self.dib.dc, PW_SOURCE_FLAGS) };
-            if ok == 0 {
-                return Err("PrintWindow(源窗口) 返回失败".into());
-            }
-            let pixels = self.dib.pixels();
-            if frame.width != w || frame.height != h || frame.bgra.len() != pixels.len() {
-                *frame = Frame::new(w, h, pixels.to_vec());
-            } else {
-                frame.bgra.copy_from_slice(pixels);
-            }
+        let wr = win::window_rect(self.target);
+        let ww = wr.right - wr.left;
+        let wh = wr.bottom - wr.top;
+        if ww <= 0 || wh <= 0 || ww > crate::MAX_CAPTURE_DIM || wh > crate::MAX_CAPTURE_DIM {
+            return Err(format!("源窗口尺寸异常（{ww}x{wh}）"));
+        }
+        let needs_source = self
+            .direct_dib
+            .as_ref()
+            .map(|dib| dib.width != ww || dib.height != wh)
+            .unwrap_or(true);
+        if needs_source {
+            self.direct_dib = Some(Dib::new(ww, wh)?);
+        }
+        let Some(source_dib) = self.direct_dib.as_ref() else {
+            return Err("直接抓取源缓冲未初始化".into());
+        };
+        let ok = unsafe { PrintWindow(self.target, source_dib.dc, PW_RENDERFULLCONTENT_FLAG) };
+        if ok == 0 {
+            return Err("PrintWindow(源窗口) 返回失败".into());
+        }
+        let source = Frame::new(ww, wh, source_dib.pixels().to_vec());
+        let client_screen = win::client_screen_rect(self.target);
+        let ox = (client_screen.left - wr.left).clamp(0, ww - 1);
+        let oy = (client_screen.top - wr.top).clamp(0, wh - 1);
+        let cw = cw.min(ww - ox);
+        let ch = ch.min(wh - oy);
+        let client = source.crop(ox, oy, cw, ch)?;
+        if self.out == (cw, ch) {
+            Ok(client)
         } else {
-            let needs_source = self
-                .direct_dib
-                .as_ref()
-                .map(|dib| dib.width != w || dib.height != h)
-                .unwrap_or(true);
-            if needs_source {
-                self.direct_dib = Some(Dib::new(w, h)?);
-            }
-            let Some(source_dib) = self.direct_dib.as_ref() else {
-                return Err("直接抓取源缓冲未初始化".into());
-            };
-            let ok = unsafe { PrintWindow(self.target, source_dib.dc, PW_SOURCE_FLAGS) };
-            if ok == 0 {
-                return Err("PrintWindow(源窗口) 返回失败".into());
-            }
-            let source = Frame::new(w, h, source_dib.pixels().to_vec());
-            *frame = source.resize_to(self.out.0, self.out.1);
+            Ok(client.resize_to(self.out.0, self.out.1))
         }
+    }
+
+    fn grab_direct_into(&mut self, frame: &mut Frame) -> Result<(), String> {
+        *frame = self.grab_direct_client_frame()?;
         Ok(())
     }
 
@@ -751,30 +759,14 @@ impl ThumbnailCapture {
         threshold: f32,
         frame: &mut Frame,
     ) -> Result<bool, String> {
-        let (w, h) = win::client_size(self.target);
-        if w <= 0 || h <= 0 {
-            return Err(format!("源窗口客户区尺寸异常（{w}x{h}）"));
-        }
-        if self.out != (w, h) {
-            self.grab_direct_into(frame)?;
-            return Ok(prev.width != frame.width
-                || prev.height != frame.height
-                || prev.changed_enough_bytes(&frame.bgra, threshold));
-        }
-
-        let ok = unsafe { PrintWindow(self.target, self.dib.dc, PW_SOURCE_FLAGS) };
-        if ok == 0 {
-            return Err("PrintWindow(源窗口) 返回失败".into());
-        }
-        let pixels = self.dib.pixels();
-        if prev.width == w && prev.height == h && !prev.changed_enough_bytes(pixels, threshold) {
+        let current = self.grab_direct_client_frame()?;
+        if prev.width == current.width
+            && prev.height == current.height
+            && !prev.changed_enough_bytes(&current.bgra, threshold)
+        {
             return Ok(false);
         }
-        if frame.width != w || frame.height != h || frame.bgra.len() != pixels.len() {
-            *frame = Frame::new(w, h, pixels.to_vec());
-        } else {
-            frame.bgra.copy_from_slice(pixels);
-        }
+        *frame = current;
         Ok(true)
     }
 }

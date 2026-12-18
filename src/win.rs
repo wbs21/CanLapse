@@ -305,6 +305,13 @@ pub fn client_size(hwnd: HWND) -> (i32, i32) {
     (rc.right - rc.left, rc.bottom - rc.top)
 }
 
+/// 窗口矩形（屏幕坐标，包含非客户区/标题栏/边框）。
+pub fn window_rect(hwnd: HWND) -> RECT {
+    let mut rc: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetWindowRect(hwnd, &mut rc) };
+    rc
+}
+
 /// 客户端区域在屏幕上的矩形（预览/高亮用）
 pub fn client_screen_rect(hwnd: HWND) -> RECT {
     let mut rc: RECT = unsafe { std::mem::zeroed() };
